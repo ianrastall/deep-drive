@@ -1,2 +1,4 @@
 #include <winuser.h>
+#define IDI_APP 1
+IDI_APP ICON "app.ico"
 CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "app.manifest"

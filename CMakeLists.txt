@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(file_db VERSION 0.7.2 LANGUAGES C CXX ASM)
+project(file_db VERSION 0.7.3 LANGUAGES C CXX ASM)
 
 option(FDB_STATIC_PCRE2 "Prefer static linking for libpcre2-8" ON)
 
@@ -80,6 +80,9 @@ target_link_libraries(fdb PRIVATE fdb_core)
 set(FDB_APP_DIR "${CMAKE_SOURCE_DIR}" CACHE PATH "Where file-db.exe goes")
 if(WIN32)
     enable_language(RC)
+    configure_file(src/version.rc.in version.rc @ONLY)
+    set_source_files_properties(src/app.rc PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/src/app.ico;${CMAKE_SOURCE_DIR}/src/app.manifest")
 
     # Everything that needs no window, so it can be tested without one
     add_library(app_core STATIC
@@ -121,6 +124,7 @@ if(WIN32)
         src/app/indexer.cpp
         src/gui_theme.c
         src/app.rc
+        ${CMAKE_CURRENT_BINARY_DIR}/version.rc
     )
     target_compile_options(file-db PRIVATE ${FDB_GUI_FLAGS})
     target_link_libraries(file-db PRIVATE app_core comctl32 gdi32 msimg32 uxtheme dwmapi)

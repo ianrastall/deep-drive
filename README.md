@@ -169,6 +169,10 @@ To search a drive's index that the window made, name it: `-d index\D.fdb`. The w
 .\build\fdb.exe check
 ```
 
+## Licence
+
+Deep Drive and `file-db` are in the public domain under the [Unlicense](LICENSE). The component below is not covered by it.
+
 ## Third-party components
 
 Regular expressions are matched by [PCRE2](https://github.com/PCRE2Project/pcre2), which is linked into both programs under its own licence, see [`third_party/pcre2`](third_party/pcre2/LICENCE.md).
