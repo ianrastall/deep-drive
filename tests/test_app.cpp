@@ -1,0 +1,860 @@
+// Tests for the parts of the window that need no window: paths, live folder
+// listings, change watching, replacing the index while it is in use.
+// Usage: test_app <empty scratch folder>
+//        test_app <empty scratch folder> follow <seed> <rounds>   (only following changes, longer)
+#include "../src/app/columns.h"
+#include "../src/app/details.h"
+#include "../src/app/drops.h"
+#include "../src/app/explorer.h"
+#include "../src/app/fileops.h"
+#include "../src/app/index.h"
+#include "../src/app/journal.h"
+#include "../src/app/opening.h"
+#include "../src/app/overlay.h"
+#include "../src/app/paths.h"
+#include "../src/app/placement.h"
+#include "../src/app/text.h"
+#include "../src/app/watch.h"
+#include "../src/app/winkey.h"
+
+#include "fdb_format.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <map>
+#include <random>
+#include <objbase.h>
+#include <shlobj.h>
+
+static int g_failed = 0, g_checks = 0;
+#define CHECK(x) do { g_checks++; if (!(x)) { g_failed++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
+
+static void write_file(const std::wstring &path, size_t bytes) {
+    Handle h(CreateFileW(long_path(path).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr));
+    std::string s(bytes, 'x');
+    DWORD wrote = 0;
+    CHECK(h && WriteFile(h.get(), s.data(), static_cast<DWORD>(s.size()), &wrote, nullptr));
+}
+static void make_dir(const std::wstring &path) { CHECK(CreateDirectoryW(long_path(path).c_str(), nullptr)); }
+
+static std::wstring names(const Listing &l) {
+    std::wstring out, scratch;
+    for (uint32_t i = 0; i < l.count(); ++i) out += std::wstring(i ? L"|" : L"") + std::wstring(l.row(i, scratch).name);
+    return out;
+}
+
+static void test_paths() {
+    CHECK(root_length(L"D:\\") == 3 && root_length(L"D:\\a") == 3 && root_length(L"D:") == 0 && root_length(L"") == 0);
+    CHECK(root_length(L"\\\\srv\\share") == 11 && root_length(L"\\\\srv\\share\\x") == 11);
+    CHECK(root_length(L"\\\\srv") == 0 && root_length(L"\\\\srv\\") == 0 && root_length(L"\\\\?\\C:\\") == 0);
+    CHECK(parent_path(L"D:\\a\\b") == L"D:\\a" && parent_path(L"D:\\a") == L"D:\\" && parent_path(L"D:\\").empty());
+    CHECK(parent_path(L"\\\\srv\\share\\x") == L"\\\\srv\\share" && parent_path(L"\\\\srv\\share").empty() && parent_path(L"").empty());
+    CHECK(join_path(L"D:\\", L"a") == L"D:\\a" && join_path(L"D:\\a", L"b") == L"D:\\a\\b");
+    CHECK(leaf_name(L"D:\\a\\b") == L"b" && leaf_name(L"D:\\") == L"D:\\");
+    CHECK(long_path(L"D:\\a") == L"\\\\?\\D:\\a" && long_path(L"\\\\s\\h\\a") == L"\\\\?\\UNC\\s\\h\\a");
+    std::wstring o;
+    CHECK(clean_typed_path(L" \"c:/windows//System32/\" ", o) && o == L"C:\\windows\\System32");
+    CHECK(clean_typed_path(L"d:", o) && o == L"D:\\");
+    CHECK(clean_typed_path(L"C:\\a\\..\\..\\b", o) && o == L"C:\\b");
+    CHECK(clean_typed_path(L"\\\\?\\C:\\x", o) && o == L"C:\\x");
+    CHECK(clean_typed_path(L"\\\\srv\\share\\", o) && o == L"\\\\srv\\share");
+    CHECK(clean_typed_path(L"%SystemRoot%", o) && same_text(o, L"C:\\Windows"));
+    CHECK(clean_typed_path(L"this pc", o) && o.empty() && clean_typed_path(L"", o) && o.empty());
+    CHECK(!clean_typed_path(L"music", o) && !clean_typed_path(L"\\\\srv", o) && !clean_typed_path(L"\"", o) == false);
+    CHECK(true_case(L"c:\\WINDOWS\\system32") == L"C:\\Windows\\System32" || true_case(L"C:\\WINDOWS\\system32") == L"C:\\Windows\\System32");
+    CHECK(with_commas(0) == L"0" && with_commas(999) == L"999" && with_commas(1000) == L"1,000" && with_commas(9109350) == L"9,109,350");
+}
+
+static std::shared_ptr<FolderData> read(const std::wstring &path, DWORD expect = 0) {
+    auto d = std::make_shared<FolderData>();
+    CHECK(read_folder(path, nullptr, *d) == expect);
+    return d;
+}
+
+static IndexSetPtr only(const IndexPtr &ix, const BitsPtr &hidden = nullptr, const IndexPtr &recent = nullptr) {
+    if (!ix) return nullptr;
+    fdb_entry_view_t root;
+    CHECK(fdb_get_entry(ix->get(), 0, &root) == FDB_OK);
+    std::vector<DriveIndex> d;
+    d.push_back({to_wide(root.name), ix, hidden, recent, IndexState::LIVE, 0});
+    return std::make_shared<const IndexSet>(std::move(d));
+}
+
+static void test_listing(const std::wstring &base) {
+    const std::wstring dir = base + L"\\list";
+    make_dir(dir);
+    CHECK(read(dir)->rows.empty());
+    write_file(dir + L"\\file10.txt", 5);
+    write_file(dir + L"\\file2.TXT", 900);
+    write_file(dir + L"\\File1.log", 70);
+    write_file(dir + L"\\noext", 0);
+    write_file(dir + L"\\\x41f\x430\x43f\x43a\x430 \x65e5\x672c.txt", 3);
+    make_dir(dir + L"\\zeta");
+    make_dir(dir + L"\\Alpha");
+    auto d = read(dir);
+    ListingPtr l = make_folder_listing(d, {COL_NAME, false});
+    CHECK(names(*l) == L"Alpha|zeta|File1.log|file2.TXT|file10.txt|noext|\x41f\x430\x43f\x43a\x430 \x65e5\x672c.txt");
+    CHECK(names(*l->sorted({COL_NAME, true})) == L"zeta|Alpha|\x41f\x430\x43f\x43a\x430 \x65e5\x672c.txt|noext|file10.txt|file2.TXT|File1.log");
+    CHECK(names(*l->sorted({COL_SIZE, true})).starts_with(L"file2.TXT|File1.log|file10.txt|"));
+    CHECK(names(*l->sorted({COL_SIZE, true})).ends_with(L"noext|Alpha|zeta"));      // unknown sizes last
+    CHECK(names(*l->sorted({COL_SIZE, false})).starts_with(L"noext|") && names(*l->sorted({COL_SIZE, false})).ends_with(L"Alpha|zeta"));
+    CHECK(names(*l->sorted({COL_TYPE, false})).starts_with(L"Alpha|zeta|noext|File1.log|file2.TXT|file10.txt"));
+    CHECK(names(*l->sorted({COL_MODIFIED, true})).starts_with(L"Alpha|zeta|") || names(*l->sorted({COL_MODIFIED, true})).starts_with(L"zeta|Alpha|"));
+    CHECK(l->summary() == L"7 items, files total 978 bytes");
+    RowKey k;
+    k.name = L"FILE10.TXT";
+    CHECK(l->find(k) == 4 && l->path(4) == dir + L"\\file10.txt");
+    k.name = L"gone";
+    CHECK(l->find(k) == -1);
+    CHECK(l->same_rows(*make_folder_listing(read(dir), {COL_NAME, false})));
+    CHECK(!l->same_rows(*l->sorted({COL_NAME, true})));
+    write_file(dir + L"\\noext", 1);
+    CHECK(!l->same_rows(*make_folder_listing(read(dir), {COL_NAME, false})));
+
+    read(dir + L"\\nothing", ERROR_PATH_NOT_FOUND);
+    read(dir + L"\\noext", ERROR_DIRECTORY);
+
+    // Deeper than the old 260-character limit
+    std::wstring deep = dir + L"\\Alpha";
+    for (int i = 0; i < 8; ++i) make_dir(deep += L"\\" + std::wstring(60, static_cast<wchar_t>(L'a' + i)));
+    write_file(deep + L"\\bottom.txt", 11);
+    CHECK(deep.size() > 480 && names(*make_folder_listing(read(deep), {})) == L"bottom.txt");
+    CHECK(true_case(deep) == deep);
+
+    // Folder totals come from the index, and new folders have none
+    const std::wstring db = base + L"\\t.fdb";
+    const std::string root = to_utf8(dir);
+    const char *roots[] = {root.c_str()};
+    CHECK(fdb_build(to_utf8(db).c_str(), roots, 1, nullptr, nullptr, nullptr, 0) == FDB_OK);
+    IndexPtr ix = SearchIndex::open(db);
+    CHECK(ix != nullptr);
+    d = read(dir);
+    add_index_sizes(*d, only(ix));
+    CHECK(d->total_complete && d->total == 978 + 1 + 11);
+    make_dir(dir + L"\\new");
+    d = read(dir);
+    add_index_sizes(*d, only(ix));
+    CHECK(!d->total_complete && d->total == 978 + 1 + 11);
+
+    // Searching, and replacing the index while results still use it
+    SearchRequest rq;
+    rq.text = L"^file\\d+\\.(txt|log)$";
+    rq.name_only = true;
+    SearchOutcome s = run_search(only(ix), rq, {COL_SIZE, true}, nullptr);
+    CHECK(s.listing && names(*s.listing) == L"file2.TXT|File1.log|file10.txt");
+    rq.inside = dir + L"\\Alpha";
+    CHECK(run_search(only(ix), rq, {}, nullptr).listing->count() == 0);
+    rq.inside = dir + L"\\new";
+    CHECK(!run_search(only(ix), rq, {}, nullptr).listing);
+    rq.inside.clear();
+    rq.text = L"(";
+    CHECK(!run_search(only(ix), rq, {}, nullptr).listing && !run_search(only(ix), rq, {}, nullptr).message.empty());
+    CHECK(!run_search(nullptr, rq, {}, nullptr).listing);
+
+    // Stopping, and patterns that would take for ever
+    Cancel stop = make_cancel();
+    CHECK(ix->check(stop) == FDB_OK && s.listing->sorted({COL_NAME, false}, stop));
+    *stop = true;
+    rq.text.clear();
+    CHECK(!run_search(only(ix), rq, {}, stop).listing && !run_search(only(ix), rq, {}, stop).damaged);
+    CHECK(ix->check(stop) == FDB_ERR_CANCELLED && !s.listing->sorted({COL_NAME, false}, stop));
+    make_dir(dir + L"\\slow");
+    write_file(dir + L"\\slow\\" + std::wstring(60, L'a') + L"b", 1);
+    const std::wstring slow_db = base + L"\\slow.fdb";
+    CHECK(fdb_build(to_utf8(slow_db).c_str(), roots, 1, nullptr, nullptr, nullptr, 0) == FDB_OK);
+    rq.text = L"^(a+)+$";
+    SearchOutcome hard = run_search(only(SearchIndex::open(slow_db)), rq, {}, nullptr);
+    CHECK(hard.listing && hard.listing->count() == 1 && hard.listing->summary().find(L"too complex to test on 1 items") != std::wstring::npos);
+    DeleteFileW((dir + L"\\slow\\" + std::wstring(60, L'a') + L"b").c_str());
+    RemoveDirectoryW((dir + L"\\slow").c_str());
+
+    // A damaged index is refused, or noticed by whatever meets the damage
+    std::string bytes;
+    {
+        Handle h(CreateFileW(db.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+        LARGE_INTEGER n;
+        DWORD got = 0;
+        CHECK(GetFileSizeEx(h.get(), &n));
+        bytes.resize(static_cast<size_t>(n.QuadPart));
+        CHECK(ReadFile(h.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &got, nullptr) && got == bytes.size());
+    }
+    auto save = [&](const wchar_t *name, const std::string &b) {
+        const std::wstring f = base + L"\\" + name;
+        Handle h(CreateFileW(f.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr));
+        DWORD wrote;
+        CHECK(WriteFile(h.get(), b.data(), static_cast<DWORD>(b.size()), &wrote, nullptr));
+        return f;
+    };
+    std::wstring why;
+    CHECK(!SearchIndex::open(save(L"cut.fdb", bytes.substr(0, bytes.size() / 2)), &why) && !why.empty());
+    CHECK(!SearchIndex::open(save(L"empty.fdb", ""), &why) && !SearchIndex::open(save(L"zero.fdb", std::string(bytes.size(), '\0')), &why));
+    std::string bad = bytes;
+    const size_t entries = (sizeof(fdb_disk_header_t) + 63) / 64 * 64;
+    std::fill(bad.begin() + static_cast<ptrdiff_t>(entries) + 16, bad.begin() + static_cast<ptrdiff_t>(entries) + 64, '\xFF');         // names and parents far outside the file
+    IndexPtr broken = SearchIndex::open(save(L"bad.fdb", bad), &why);
+    CHECK(broken && broken->check(nullptr) == FDB_ERR_DAMAGED);
+    rq.text.clear();
+    CHECK(run_search(only(broken), rq, {}, nullptr).damaged && !run_search(only(broken), rq, {}, nullptr).listing);
+    d = read(dir);
+    add_index_sizes(*d, only(broken));                                              // no sizes, but no crash
+    rq.text = L"(";
+
+    const std::wstring fresh = base + L"\\t2.fdb", old = db + L".old";
+    CHECK(fdb_build(to_utf8(fresh).c_str(), roots, 1, nullptr, nullptr, nullptr, 0) == FDB_OK);
+    CHECK(replace_index_file(fresh, db, ix));
+    CHECK(names(*s.listing) == L"file2.TXT|File1.log|file10.txt");         // still readable
+    IndexPtr ix2 = SearchIndex::open(db);
+    CHECK(ix2 && ix2->info().entry_count == ix->info().entry_count + 1);
+    ix.reset();
+    s = {};
+    CHECK(GetFileAttributesW(old.c_str()) == INVALID_FILE_ATTRIBUTES);     // tidied up
+    ix2.reset();
+    CHECK(MoveFileW(db.c_str(), old.c_str()));                             // as if interrupted halfway
+    recover_index_file(db);
+    CHECK(SearchIndex::open(db) != nullptr);
+}
+
+// ---- Drag and drop ---------------------------------------------------------
+
+static void test_drops() {
+    const DWORD C = DROPEFFECT_COPY, M = DROPEFFECT_MOVE, L = DROPEFFECT_LINK, all = C | M | L;
+    using V = std::vector<std::wstring>;
+    const V one = {L"C:\\a\\x.txt"}, mixed = {L"C:\\a\\x.txt", L"D:\\y.txt"}, dir = {L"C:\\a"};
+    CHECK(drop_effect(one, L"C:\\b", 0, all) == M && drop_effect(one, L"c:\\B", 0, all) == M);
+    CHECK(drop_effect(one, L"D:\\", 0, all) == C && drop_effect(mixed, L"C:\\b", 0, all) == C);
+    CHECK(drop_effect(one, L"C:\\b", MK_CONTROL, all) == C && drop_effect(one, L"D:\\b", MK_SHIFT, all) == M);
+    CHECK(drop_effect(one, L"C:\\b", MK_CONTROL | MK_SHIFT, all) == 0 && drop_effect(one, L"C:\\b", MK_ALT, all) == 0);
+    CHECK(drop_effect(one, L"C:\\A", 0, all) == 0 && drop_effect(one, L"C:\\a", MK_SHIFT, all) == 0);   // already there
+    CHECK(drop_effect(one, L"C:\\a", MK_CONTROL, all) == C);                                          // a second copy
+    CHECK(drop_effect(mixed, L"C:\\a", MK_SHIFT, all) == M);
+    CHECK(drop_effect(dir, L"C:\\a", MK_CONTROL, all) == 0 && drop_effect(dir, L"C:\\A\\b\\c", MK_CONTROL, all) == 0);   // into itself
+    CHECK(drop_effect(dir, L"C:\\ab", 0, all) == M && drop_effect(dir, L"C:\\", MK_CONTROL, all) == C && drop_effect(dir, L"C:\\", 0, all) == 0);
+    CHECK(drop_effect({L"C:\\"}, L"C:\\b", MK_CONTROL, all) == 0);
+    CHECK(drop_effect(one, L"C:\\b", 0, C) == C && drop_effect(one, L"C:\\b", MK_SHIFT, C) == 0 && drop_effect(one, L"D:\\", 0, M) == M);
+    CHECK(drop_effect(one, L"C:\\b", 0, L) == 0 && drop_effect({}, L"C:\\b", 0, all) == 0 && drop_effect(one, L"", 0, all) == 0);
+    CHECK(drop_effect({L"\\\\s\\h\\a"}, L"\\\\S\\h\\b", 0, all) == M && drop_effect({L"\\\\s\\h\\a"}, L"\\\\s\\other", 0, all) == C);
+
+    IDataObject *data = nullptr;
+    const V files = {L"C:\\a\\\x65e5.txt", L"\\\\s\\h\\b c", L"D:\\"};
+    CHECK(SUCCEEDED(make_file_data(files, &data)) && has_files(data) && files_in(data) == files);
+    set_dword(data, CFSTR_PERFORMEDDROPEFFECT, M);
+    data->Release();
+    HGLOBAL odd = make_hdrop({L"relative.txt", L"\\\\?\\C:\\long", L"..\\up"});
+    CHECK(read_hdrop(odd) == V{L"C:\\long"});
+    GlobalFree(odd);
+    CHECK(read_hdrop(nullptr).empty() && files_in(nullptr).empty() && !has_files(nullptr));
+}
+
+// ---- Watching --------------------------------------------------------------
+
+static bool changed(FolderWatch &w, int pane, DWORD ms) {
+    ULONGLONG end = GetTickCount64() + ms;
+    bool hit = false;
+    do {
+        MSG m;
+        while (PeekMessageW(&m, nullptr, WM_APP, WM_APP, PM_REMOVE)) if (static_cast<int>(m.wParam) == pane) hit = true;
+        if (hit) break;
+        Sleep(5);
+    } while (GetTickCount64() < end);
+    Sleep(30);
+    MSG m;
+    while (PeekMessageW(&m, nullptr, WM_APP, WM_APP, PM_REMOVE)) {}
+    w.acknowledge(0);
+    w.acknowledge(1);
+    return hit;
+}
+
+static void test_watch(const std::wstring &base) {
+    HWND hwnd = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    static FolderWatch w;
+    w.init(hwnd, WM_APP);
+    const std::wstring up = base + L"\\watch", a = up + L"\\a", b = up + L"\\b", a2 = a + L"\\deep";
+    make_dir(up);
+    make_dir(a);
+    make_dir(b);
+    make_dir(a2);
+    w.prepare(0, 1, a);
+    write_file(a + L"\\early.txt", 1);                  // between reading and showing
+    CHECK(changed(w, 0, 1000));
+    w.commit(0, 1);
+    w.prepare(1, 2, b);
+    w.commit(1, 2);
+    CHECK(!changed(w, 0, 300));
+    write_file(a + L"\\x.txt", 10);
+    CHECK(changed(w, 0, 1000));
+    write_file(b + L"\\x.txt", 10);
+    CHECK(!changed(w, 0, 300));                          // the other pane's folder
+    MoveFileW((a + L"\\x.txt").c_str(), (a + L"\\y.txt").c_str());
+    CHECK(changed(w, 0, 1000));
+    DeleteFileW((a + L"\\y.txt").c_str());
+    CHECK(changed(w, 0, 1000));
+    write_file(a + L"\\burst.txt", 1);
+    changed(w, 0, 1000);
+    // A folder on screen must not stop anyone renaming the ones above it.
+    CHECK(MoveFileW(up.c_str(), (base + L"\\watch2").c_str()));
+    CHECK(changed(w, 0, 1000));
+    CHECK(MoveFileW((base + L"\\watch2").c_str(), up.c_str()));
+    changed(w, 0, 500);
+    w.prepare(0, 3, a2);
+    w.commit(0, 3);
+    changed(w, 0, 100);
+    CHECK(RemoveDirectoryW(a2.c_str()));
+    CHECK(changed(w, 0, 1000));
+    for (uint64_t i = 10; i < 200; ++i) {               // hurried navigation
+        w.prepare(0, i, i % 2 ? a : b);
+        if (i % 3) w.commit(0, i);
+    }
+    w.prepare(0, 300, L"");
+    w.commit(0, 300);
+    w.prepare(1, 301, L"");
+    w.commit(1, 301);
+    write_file(a + L"\\late.txt", 1);
+    CHECK(!changed(w, 0, 200));
+    DestroyWindow(hwnd);
+}
+
+// ---- File operations -------------------------------------------------------
+
+static bool exists(const std::wstring &p) { return GetFileAttributesW(long_path(p).c_str()) != INVALID_FILE_ATTRIBUTES; }
+static uint64_t size_of(const std::wstring &p) {
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    return GetFileAttributesExW(long_path(p).c_str(), GetFileExInfoStandard, &d) ? d.nFileSizeLow : ~0ull;
+}
+static OpResult op(OpKind kind, std::vector<std::wstring> from, const std::wstring &folder, const std::wstring &name = {}) {
+    FileOp o;
+    o.kind = kind;
+    o.sources = std::move(from);
+    o.folder = folder;
+    o.name = name;
+    return do_file_op(nullptr, o, true);
+}
+static OpResult undo(const OpResult &r) {
+    FileOp o;
+    o.kind = OpKind::UNDO;
+    o.undo = r.changes;
+    return do_file_op(nullptr, o, true);
+}
+
+static void test_fileops(const std::wstring &base) {
+    const std::wstring a = base + L"\\ops-a", b = base + L"\\ops-b";
+    make_dir(a);
+    make_dir(b);
+    write_file(a + L"\\one.txt", 10);
+    write_file(a + L"\\\x0434\x0432\x0430 & 2.txt", 20);
+    make_dir(a + L"\\tree");
+    make_dir(a + L"\\tree\\deep");
+    write_file(a + L"\\tree\\deep\\leaf.txt", 30);
+    const std::wstring two = L"\\\x0434\x0432\x0430 & 2.txt";
+
+    OpResult r = op(OpKind::COPY, {a + L"\\one.txt", a + two, a + L"\\tree"}, b);
+    CHECK(r.message.empty() && !r.stopped && r.replaced == 0 && r.changes.size() == 3);
+    CHECK(size_of(b + L"\\one.txt") == 10 && size_of(b + two) == 20 && size_of(b + L"\\tree\\deep\\leaf.txt") == 30);
+    CHECK(exists(a + L"\\one.txt") && exists(a + L"\\tree\\deep\\leaf.txt"));
+    OpResult u = undo(r);
+    CHECK(u.message.empty() && !exists(b + L"\\one.txt") && !exists(b + two) && !exists(b + L"\\tree"));
+    CHECK(exists(a + L"\\one.txt") && exists(a + L"\\tree\\deep\\leaf.txt"));
+    undo(u);                                   // out of the Recycle Bin again
+    CHECK(size_of(b + L"\\one.txt") == 10 && size_of(b + L"\\tree\\deep\\leaf.txt") == 30);
+    op(OpKind::DELETE_FOREVER, {b + L"\\one.txt", b + two, b + L"\\tree"}, L"");
+    CHECK(!exists(b + L"\\one.txt") && !exists(b + L"\\tree"));
+
+    r = op(OpKind::MOVE, {a + L"\\one.txt", a + L"\\tree"}, b);
+    CHECK(r.changes.size() == 2 && !exists(a + L"\\one.txt") && !exists(a + L"\\tree") && exists(b + L"\\tree\\deep\\leaf.txt"));
+    u = undo(r);
+    CHECK(u.message.empty() && size_of(a + L"\\one.txt") == 10 && exists(a + L"\\tree\\deep\\leaf.txt") && !exists(b + L"\\tree"));
+
+    r = op(OpKind::RECYCLE, {a + L"\\one.txt", a + L"\\tree"}, L"");
+    CHECK(r.changes.size() == 2 && !exists(a + L"\\one.txt") && !exists(a + L"\\tree"));
+    u = undo(r);
+    CHECK(u.message.empty() && size_of(a + L"\\one.txt") == 10 && size_of(a + L"\\tree\\deep\\leaf.txt") == 30);
+
+    r = op(OpKind::RENAME, {a + L"\\one.txt"}, L"", L"uno.txt");
+    CHECK(r.made == a + L"\\uno.txt" && exists(r.made) && !exists(a + L"\\one.txt"));
+    undo(r);
+    CHECK(exists(a + L"\\one.txt") && !exists(a + L"\\uno.txt"));
+    r = op(OpKind::NEW_FOLDER, {}, a, L"New folder");
+    CHECK(r.made == a + L"\\New folder" && exists(r.made));
+    OpResult r2 = op(OpKind::NEW_FOLDER, {}, a, L"New folder");
+    CHECK(r2.made == a + L"\\New folder (2)");
+    op(OpKind::DELETE_FOREVER, {r.made, r2.made}, L"");
+
+    r = op(OpKind::COPY, {a + L"\\one.txt"}, a);          // a copy beside the original
+    CHECK(r.changes.size() == 1 && r.made != a + L"\\one.txt" && size_of(r.made) == 10);
+    op(OpKind::DELETE_FOREVER, {r.made}, L"");
+
+    write_file(b + L"\\one.txt", 99);                       // replacing is counted, and never "undone"
+    r = op(OpKind::COPY, {a + L"\\one.txt"}, b);
+    CHECK(r.replaced == 1 && r.changes.empty() && size_of(b + L"\\one.txt") == 10);
+    make_dir(b + L"\\tree");                                // merging folders undoes only what was added
+    write_file(b + L"\\tree\\mine.txt", 5);
+    r = op(OpKind::COPY, {a + L"\\tree"}, b);
+    CHECK(r.replaced == 0 && !r.changes.empty() && exists(b + L"\\tree\\deep\\leaf.txt"));
+    u = undo(r);
+    CHECK(exists(b + L"\\tree\\mine.txt") && !exists(b + L"\\tree\\deep"));
+    op(OpKind::DELETE_FOREVER, {u.changes.empty() ? std::wstring(b + L"\\none") : u.changes[0].to}, L"");
+
+    r = op(OpKind::COPY, {a + L"\\gone.txt", a + L"\\one.txt"}, a + L"\\tree");
+    CHECK(!r.message.empty() && r.changes.empty() && !exists(a + L"\\tree\\one.txt"));    // all or nothing
+    r = op(OpKind::MOVE, {a + L"\\tree"}, a + L"\\tree\\deep");                        // into itself
+    CHECK(exists(a + L"\\tree\\deep\\leaf.txt") && r.changes.empty());
+}
+
+static void test_columns() {
+    CHECK(columns_from_text(L"").size() == 4 && columns_from_text(L"size:50,type").size() == 4);
+    auto c = columns_from_text(L"size:50,bogus:9,name:300,name:20,taken:99999,,x");
+    CHECK(c.size() == 3 && c[0].id == COL_SIZE && c[0].width == 50 && c[1].id == COL_NAME && c[1].width == 300 && c[2].id == COL_TAKEN);
+    CHECK(columns_to_text(c) == L"size:50,name:300,taken:140");
+    std::wstring all;
+    for (int i = 0; i < COL_COUNT; ++i) {
+        CHECK(column_def(i).id == i);
+        all += std::wstring(i ? L"," : L"") + column_def(i).key;
+    }
+    CHECK(columns_from_text(all).size() == COL_COUNT);
+    CHECK(attributes_text(FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_DIRECTORY) == L"RH");
+}
+
+static void test_details() {
+    DetailsReader d;
+    std::vector<std::wstring> all;
+    for (int i = COL_DISK_SIZE; i < COL_COUNT; ++i) all.push_back(column_def(i).property);
+    const std::wstring notepad = L"C:\\Windows\\System32\\notepad.exe";
+    auto v = d.read(notepad, all);
+    CHECK(v.size() == all.size() && !v[COL_COMPANY - COL_DISK_SIZE].empty() && !v[COL_VERSION - COL_DISK_SIZE].empty());
+    CHECK(!v[COL_OWNER - COL_DISK_SIZE].empty() && !v[COL_DISK_SIZE - COL_DISK_SIZE].empty());
+    const DWORD pid = d.process_id();
+    CHECK(d.read(L"C:\\no such file.txt", all) == std::vector<std::wstring>(all.size()) && d.process_id() == pid);
+    if (Handle h{OpenProcess(PROCESS_TERMINATE, FALSE, pid)}) TerminateProcess(h.get(), 3);    // as if an add-on crashed it
+    Sleep(100);
+    d.read(notepad, all);
+    CHECK(!d.read(notepad, all)[COL_COMPANY - COL_DISK_SIZE].empty() && d.process_id() != pid);
+}
+
+// ---- Following changes ------------------------------------------------------
+
+struct Fact {
+    uint64_t size;
+    uint32_t modified, created, flags;
+    bool operator==(const Fact &) const = default;
+};
+using Facts = std::map<std::wstring, Fact>;
+
+// What the disk says, by the ordinary way of asking; totals added up here.
+static uint64_t walk(const std::wstring &dir, Facts &out) {
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(long_path(dir + L"\\*").c_str(), &fd);
+    CHECK(h != INVALID_HANDLE_VALUE);
+    uint64_t total = 0;
+    do {
+        const std::wstring name = fd.cFileName;
+        if (name == L"." || name == L"..") continue;
+        const std::wstring path = dir + L"\\" + name;
+        Handle f(CreateFileW(long_path(path).c_str(), FILE_READ_ATTRIBUTES, 7, nullptr, OPEN_EXISTING,
+                             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        BY_HANDLE_FILE_INFORMATION i = {};
+        CHECK(f && GetFileInformationByHandle(f.get(), &i));
+        auto unix_time = [](const FILETIME &t) { return fdb_unix_time((static_cast<uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime); };
+        const bool folder = i.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY;
+        Fact x = {(static_cast<uint64_t>(i.nFileSizeHigh) << 32) | i.nFileSizeLow, unix_time(i.ftLastWriteTime), unix_time(i.ftCreationTime),
+                  static_cast<uint32_t>((folder ? FDB_ENTRY_DIR : 0) | ((i.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) ? FDB_ENTRY_HIDDEN : 0))};
+        if (folder) x.size = i.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT ? 0 : walk(path, out);
+        total += x.size;
+        out.emplace(path, x);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return total;
+}
+
+static Facts facts_of(const IndexSet &set) {
+    Facts out;
+    std::string buf(FDB_MAX_PATH_BYTES, '\0');
+    for (const IndexSet::Part &p : set.parts()) {
+        for (uint32_t id = 0; id < p.index->info().entry_count; ++id) {
+            fdb_entry_view_t v;
+            if (p.hidden && (p.hidden[id >> 6] >> (id & 63) & 1)) continue;
+            CHECK(fdb_get_entry(p.index->get(), id, &v) == FDB_OK);
+            if (v.parent_id == FDB_NO_PARENT) continue;
+            const bool fresh = out.emplace(set.path(p.first + id), Fact{v.size, v.modified, v.created, static_cast<uint32_t>(v.flags & 3)}).second;
+            CHECK(fresh);                       // nothing is in there twice
+        }
+    }
+    return out;
+}
+
+static bool same_facts(const Facts &have, const Facts &want, const char *when) {
+    int shown = 0;
+    for (const auto &[path, w] : want) {
+        auto it = have.find(path);
+        if (it != have.end() && it->second == w) continue;
+        if (shown++ < 4) {
+            printf("  %s: %ls ", when, path.c_str());
+            if (it == have.end()) printf("is missing\n");
+            else printf("size %llu/%llu modified %u/%u created %u/%u flags %u/%u\n", it->second.size, w.size, it->second.modified,
+                        w.modified, it->second.created, w.created, it->second.flags, w.flags);
+        }
+    }
+    for (const auto &[path, h] : have) if (!want.count(path) && shown++ < 8) printf("  %s: %ls should not be there\n", when, path.c_str());
+    return shown == 0;
+}
+
+struct Shaker {
+    std::mt19937 rng;
+    std::wstring top;
+    std::vector<std::wstring> folders, files;
+    uint32_t pick(size_t n) { return static_cast<uint32_t>(rng() % (n ? n : 1)); }
+    std::wstring new_name() { return (pick(4) ? L"n" : L"\x65e5\x672c ") + std::to_wstring(pick(60)) + (pick(2) ? L".txt" : L""); }
+    std::wstring any_folder() { return pick(8) ? folders[pick(folders.size())] : top; }
+    void look() {
+        Facts f;
+        walk(top, f);
+        folders.assign(1, top);
+        files.clear();
+        for (const auto &[path, x] : f) (x.flags & FDB_ENTRY_DIR ? folders : files).push_back(path);
+    }
+    void change() {
+        const std::wstring to = any_folder() + L"\\" + new_name(), file = files.empty() ? to : files[pick(files.size())];
+        const std::wstring folder = folders[pick(folders.size())];
+        auto put = [&](const std::wstring &path, size_t n) {
+            Handle h(CreateFileW(long_path(path).c_str(), GENERIC_WRITE, 7, nullptr, OPEN_ALWAYS, 0, nullptr));
+            std::string s(n, 'x');
+            DWORD wrote;
+            if (h && WriteFile(h.get(), s.data(), static_cast<DWORD>(n), &wrote, nullptr)) SetEndOfFile(h.get());
+        };
+        switch (pick(12)) {
+            case 0: case 1: put(to, pick(5000)); files.push_back(to); break;
+            case 2: put(file, pick(9000)); break;
+            case 3: DeleteFileW(long_path(file).c_str()); break;
+            case 4: if (CreateDirectoryW(long_path(to).c_str(), nullptr)) folders.push_back(to); break;
+            case 5: {                          // several levels at once
+                std::wstring p = to;
+                for (uint32_t i = 0; i < 4 && CreateDirectoryW(long_path(p).c_str(), nullptr); ++i) {
+                    folders.push_back(p);
+                    put(p + L"\\in" + std::to_wstring(i), 100 + i);
+                    p += L"\\" + new_name();
+                }
+                break;
+            }
+            case 6: MoveFileExW(long_path(file).c_str(), long_path(to).c_str(), pick(2) ? MOVEFILE_REPLACE_EXISTING : 0); break;
+            case 7: case 8:                    // a folder with all that is in it
+                if (folder != top && MoveFileExW(long_path(folder).c_str(), long_path(to).c_str(), 0)) folders.push_back(to);
+                break;
+            case 9: {                          // two folders change places
+                const std::wstring other = folders[pick(folders.size())], temp = top + L"\\swapping";
+                if (folder == top || other == top || other == folder) break;
+                if (!MoveFileExW(long_path(folder).c_str(), long_path(temp).c_str(), 0)) break;
+                MoveFileExW(long_path(other).c_str(), long_path(folder).c_str(), 0);
+                if (!MoveFileExW(long_path(temp).c_str(), long_path(other).c_str(), 0)) MoveFileExW(long_path(temp).c_str(), long_path(to).c_str(), 0);
+                break;
+            }
+            case 10: {                         // hidden, an old date, only the case of the name
+                const uint32_t what = pick(3);
+                const std::wstring path = pick(2) ? file : folder;
+                if (path == top) break;
+                if (what == 0) SetFileAttributesW(long_path(path).c_str(), pick(2) ? FILE_ATTRIBUTE_HIDDEN : FILE_ATTRIBUTE_NORMAL);
+                if (what == 1) {
+                    Handle h(CreateFileW(long_path(path).c_str(), FILE_WRITE_ATTRIBUTES, 7, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+                    const uint64_t t = filetime_of(500000000u + pick(1000000000u));
+                    const FILETIME ft = {static_cast<DWORD>(t), static_cast<DWORD>(t >> 32)};
+                    if (h) SetFileTime(h.get(), pick(2) ? &ft : nullptr, nullptr, &ft);
+                }
+                if (what == 2) {
+                    std::wstring name = leaf_name(path);
+                    CharUpperBuffW(name.data(), static_cast<DWORD>(name.size()));
+                    MoveFileExW(long_path(path).c_str(), long_path(join_path(parent_path(path), name)).c_str(), 0);
+                }
+                break;
+            }
+            default:                           // delete a folder and all in it, and perhaps make a file of that name
+                if (folder != top && pick(2)) {
+                    std::wstring from = folder;
+                    from.push_back(L'\0');
+                    SHFILEOPSTRUCTW op = {};
+                    op.wFunc = FO_DELETE;
+                    op.pFrom = from.c_str();
+                    op.fFlags = FOF_NO_UI;
+                    SHFileOperationW(&op);
+                    if (pick(2)) put(folder, 77);
+                }
+        }
+    }
+};
+
+static IndexPtr build_index(const std::wstring &dir, const std::wstring &file) {
+    const std::string root = to_utf8(dir);
+    const char *roots[] = {root.c_str()};
+    CHECK(fdb_build(to_utf8(file).c_str(), roots, 1, nullptr, nullptr, nullptr, 0) == FDB_OK);
+    IndexPtr ix = SearchIndex::open(file);
+    CHECK(ix != nullptr);
+    return ix;
+}
+
+// Change a folder at random, and see whether what the journal says is enough to know
+// everything about it. `by_ref` false: as on drives without a journal, told by path.
+static void test_following(const std::wstring &base, bool by_ref, unsigned seed, int rounds) {
+    const std::wstring dir = base + (by_ref ? L"\\live" : L"\\live2"), db = dir + L".fdb", merged = dir + L".merged", saved = dir + L".changes";
+    make_dir(dir);
+    Shaker shake;
+    shake.rng.seed(seed);
+    shake.top = dir;
+    shake.look();
+    for (int i = 0; i < 150; ++i) shake.change();
+    IndexPtr ix = build_index(dir, db);
+    CHECK(ix && ix->info().journal_id != 0 && ix->info().has_dates);
+    if (!ix) return;
+    if (!by_ref) {                             // the same file without its journal
+        fdb_disk_header_t h;
+        ix.reset();
+        Handle f(CreateFileW(db.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr));
+        DWORD n;
+        CHECK(ReadFile(f.get(), &h, sizeof(h), &n, nullptr));
+        h.journal_id = 0;
+        h.flags &= ~FDB_HDR_HAS_CHECKSUM;
+        SetFilePointer(f.get(), 0, nullptr, FILE_BEGIN);
+        CHECK(WriteFile(f.get(), &h, sizeof(h), &n, nullptr));
+        f.reset();
+        ix = SearchIndex::open(db);
+    }
+    Journal journal(dir);
+    CHECK(static_cast<bool>(journal));
+    FolderReader reader(dir.substr(0, 3));
+    auto over = std::make_unique<Overlay>(ix);
+    CHECK(over->uses_refs() == by_ref);
+    const std::atomic<bool> stop{false};
+    int bad = 0;
+    for (int round = 0; round < rounds && bad < 3; ++round) {
+        shake.look();
+        for (uint32_t n = shake.pick(round % 3 ? 12 : 60); n > 0; --n) shake.change();
+        if (by_ref) {
+            std::vector<uint64_t> changed;
+            uint64_t at = over->position;
+            Journal::Result r;
+            while ((r = journal.read(over->journal_id, at, changed)) == Journal::MORE) { }
+            CHECK(r == Journal::END);
+            over->position = at;
+            std::shuffle(changed.begin(), changed.end(), shake.rng);      // the order must not matter
+            for (uint64_t ref : changed) over->folder_changed(ref);
+        } else {
+            over->start_check();
+            while (over->queue_check(3)) over->settle(reader, 1000, stop);
+        }
+        CHECK(over->settle(reader, 20000, stop) && over->settled() && !over->damaged());
+        Facts want;
+        const uint64_t total = walk(dir, want);
+        BitsPtr hidden;
+        IndexPtr recent;
+        over->publish(hidden, recent);
+        const IndexSetPtr set = only(ix, hidden, recent);
+        const Facts have = facts_of(*set);
+        bool good = same_facts(have, want, "live") && have.size() + 1 == over->count();
+        fdb_entry_view_t root;
+        good = good && set->entry(set->find(dir), root) && root.size == total;
+        for (const auto &[path, x] : want) good = good && set->find(path) != FDB_NO_PARENT && set->path(set->find(path)) == path;
+        if (round % 5 == 0) {
+            CHECK(over->save(saved));
+            auto again = std::make_unique<Overlay>(ix);
+            CHECK(again->load(saved) && again->position == over->position);
+            again->publish(hidden, recent);
+            good = good && same_facts(facts_of(*only(ix, hidden, recent)), want, "saved and loaded");
+            over = std::move(again);
+        }
+        if (round % 7 == 3) {
+            CHECK(over->write_merged(merged, nullptr) == FDB_OK);
+            IndexPtr one = SearchIndex::open(merged);
+            CHECK(one && one->check(nullptr) == FDB_OK && one->info().journal_next == over->position);
+            good = good && one && same_facts(facts_of(*only(one)), want, "merged");
+            // Exactly what a fresh scan makes
+            IndexPtr scan = build_index(dir, dir + L".scan");
+            const fdb_index_t *a = one->get(), *b = scan->get();
+            good = good && a->hdr->entry_count == b->hdr->entry_count && a->hdr->dir_count == b->hdr->dir_count &&
+                   (!by_ref || a->hdr->dir_ref_count == b->hdr->dir_ref_count);
+            for (uint32_t i = 0; good && i < a->hdr->entry_count; ++i) {
+                fdb_entry_view_t x, y;
+                good = fdb_get_entry(a, i, &x) == FDB_OK && fdb_get_entry(b, i, &y) == FDB_OK && x.parent_id == y.parent_id &&
+                       strcmp(x.name, y.name) == 0 && x.size == y.size && x.flags == y.flags;
+            }
+            for (uint32_t i = 0; by_ref && good && i < a->hdr->dir_ref_count; ++i) good = a->dirs[i].ref == b->dirs[i].ref && a->dirs[i].id == b->dirs[i].id;
+            if (round % 2) {                   // go on from the merged file
+                scan.reset();
+                over.reset();
+                hidden.reset();
+                recent.reset();
+                CHECK(replace_index_file(merged, db, ix));
+                ix = SearchIndex::open(db);
+                over = std::make_unique<Overlay>(ix);
+                CHECK(!over->load(saved));     // those changes belong to the old file
+            }
+        }
+        if (!good) printf("  seed %u, round %d (%s)\n", seed, round, by_ref ? "journal" : "paths");
+        bad += !good;
+        CHECK(good);
+    }
+}
+
+// Everything under a registry key, as text
+static std::wstring dump(const std::wstring &path) {
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return L"";
+    std::wstring out = L"[" + path + L"]\n", name(300, L'\0');
+    BYTE data[2000];
+    std::vector<std::wstring> lines, keys;
+    for (DWORD i = 0;; ++i) {
+        DWORD n = 300, type, bytes = sizeof(data);
+        if (RegEnumValueW(k, i, name.data(), &n, nullptr, &type, data, &bytes) != ERROR_SUCCESS) break;
+        std::wstring l = name.substr(0, n) + L"=" + std::to_wstring(type) + L":";
+        for (DWORD b = 0; b < bytes; ++b) l += std::to_wstring(data[b]) + L",";
+        lines.push_back(l + L"\n");
+    }
+    for (DWORD i = 0;; ++i) {
+        DWORD n = 300;
+        if (RegEnumKeyExW(k, i, name.data(), &n, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        keys.push_back(name.substr(0, n));
+    }
+    RegCloseKey(k);
+    std::sort(lines.begin(), lines.end());
+    for (const auto &l : lines) out += l;
+    for (const auto &s : keys) out += dump(path + L"\\" + s);
+    return out;
+}
+static void set_value(const std::wstring &key, const wchar_t *name, DWORD type, const wchar_t *v) {
+    CHECK(RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), name, type, v, static_cast<DWORD>((wcslen(v) + 1) * 2)) == ERROR_SUCCESS);
+}
+
+// In a corner of the registry that Windows does not look at
+static void test_switch(const std::wstring &base) {
+    const std::wstring root = L"Software\\Deep Drive test " + std::to_wstring(GetCurrentProcessId()), classes = root + L"\\Classes", notes = root + L"\\Notes\\Before";
+    const std::wstring undo = base + L"\\back.reg";
+    const std::wstring command = classes + L"\\Directory\\shell\\open\\command";
+    RegDeleteTreeW(HKEY_CURRENT_USER, root.c_str());
+    for (int with = 0; with < 2; ++with) {     // nothing there before, and other programs' things
+        set_value(classes, L"x", REG_SZ, L"x");
+        if (with) {
+            set_value(classes + L"\\Directory\\shell\\ShareX\\command", nullptr, REG_SZ, L"sharex \"%1\"");
+            set_value(classes + L"\\Directory\\shell", nullptr, REG_EXPAND_SZ, L"none");
+            set_value(classes + L"\\Drive\\shell\\open\\command", nullptr, REG_EXPAND_SZ, L"%windir%\\other.exe \"%1\"");
+            set_value(classes + L"\\Drive\\shell\\open", L"Icon", REG_SZ, L"i");
+        }
+        const std::wstring before = dump(root);
+        ExplorerSwitch sw(L"D:\\Some where\\file-db.exe", classes, notes);
+        CHECK(!sw.is_on() && sw.turn_off() && dump(root) == before);
+        CHECK(sw.turn_on(undo) && sw.is_on());
+        const std::wstring on = dump(root);
+        CHECK(on != before && sw.turn_on(undo) && dump(root) == on);           // twice is the same as once
+        CHECK(sw.turn_off() && !sw.is_on() && dump(root) == before);
+        // Another copy takes over, and the first gives way properly.
+        ExplorerSwitch other(L"E:\\file-db.exe", classes, notes);
+        CHECK(sw.turn_on(undo) && other.turn_on(undo) && other.is_on() && !sw.is_on());
+        CHECK(other.turn_off() && dump(root) == before);
+        // With its notes gone, its own values are not taken for what was there before.
+        CHECK(sw.turn_on(undo) && RegDeleteTreeW(HKEY_CURRENT_USER, notes.c_str()) == ERROR_SUCCESS);
+        CHECK(sw.turn_on(undo) && sw.turn_off() && !sw.is_on());
+        RegDeleteTreeW(HKEY_CURRENT_USER, root.c_str());
+        set_value(classes, L"x", REG_SZ, L"x");
+        if (with) set_value(classes + L"\\Directory\\shell", nullptr, REG_EXPAND_SZ, L"none");
+        const std::wstring simple = dump(root);
+        // What another program set meanwhile stays.
+        CHECK(sw.turn_on(undo));
+        set_value(command, nullptr, REG_SZ, L"third.exe");
+        CHECK(!sw.is_on() && sw.turn_off() && dump(root).find(L"Directory\\shell\\open\\command]\n=1:116,0,104,0,") != std::wstring::npos);
+        RegDeleteTreeW(HKEY_CURRENT_USER, (classes + L"\\Directory\\shell\\open").c_str());
+        if (!with) RegDeleteTreeW(HKEY_CURRENT_USER, (classes + L"\\Directory").c_str());
+        CHECK(dump(root) == simple);
+        // The file that undoes it without this program
+        CHECK(sw.turn_on(undo));
+        _wsystem((L"reg import \"" + undo + L"\" >nul 2>nul").c_str());
+        CHECK(!sw.is_on());
+        const std::wstring now = dump(root);
+        CHECK(now.find(L"command") == std::wstring::npos && now.find(L"Before") == std::wstring::npos);
+        CHECK(!with || now.find(L"=2:110,0,111,0,110,0,101,0,0,0,") != std::wstring::npos);
+        RegDeleteTreeW(HKEY_CURRENT_USER, root.c_str());
+    }
+    CHECK(DeleteFileW(undo.c_str()));
+}
+
+static void test_win_e() {
+    WinE k;
+    const auto P = WinE::PASS, S = WinE::SWALLOW, O = WinE::OPEN;
+    CHECK(k.key('E', true, false, false) == P && k.key('E', false, false, false) == P);        // typing
+    CHECK(k.key('E', true, true, false) == O && k.key('E', true, true, false) == S);           // held down: once
+    CHECK(k.key('R', true, true, false) == P && k.key('E', false, true, false) == S);
+    CHECK(k.key('E', true, true, false) == O && k.key('E', false, false, false) == S);         // Win released first
+    CHECK(k.key('E', true, true, true) == P && k.key('E', false, true, true) == P);            // Ctrl+Win+E is something else
+    CHECK(k.key('E', true, true, false) == O && k.key('E', true, false, false) == P && k.key('E', false, false, false) == P);
+}
+
+static void test_placement() {
+    const RECT screen = {0, 0, 3840, 2160};
+    auto is = [](const RECT &r, int a, int b, int c, int d) { return r.left == a && r.top == b && r.right == c && r.bottom == d; };
+    // Closing and opening again leaves the window where it is, wherever the taskbar is.
+    for (const RECT &work : {RECT{0, 96, 3840, 2160}, RECT{0, 0, 3840, 2064}, RECT{96, 0, 3840, 2160}, RECT{0, 0, 3744, 2160}}) {
+        RECT r = {200, 180, 3000, 1820};
+        for (int i = 0; i < 5; ++i) {
+            RECT given = r;                    // as Windows reports it
+            OffsetRect(&given, -work.left, -work.top);
+            r = keep_in_reach(placement_on_screen(given, screen, work), work, 200);
+        }
+        CHECK(is(r, 200, 180, 3000, 1820));
+    }
+    const RECT work = {0, 96, 3840, 2160};
+    CHECK(is(keep_in_reach({49, -239, 2849, 1401}, work, 200), 49, 96, 2849, 1736));       // was above the screen
+    CHECK(is(keep_in_reach({100, 0, 900, 3000}, work, 200), 100, 96, 900, 2160));          // too high for it
+    CHECK(is(keep_in_reach({-2000, 300, -100, 900}, work, 200), -1700, 300, 200, 900));
+    CHECK(is(keep_in_reach({3800, 2150, 5000, 3000}, work, 200), 3640, 1960, 4840, 2810));
+    CHECK(is(keep_in_reach({-14, 96, 1934, 2174}, {0, 96, 3840, 2176}, 200), -14, 96, 1934, 2174));   // half the screen
+    const RECT left = {-1920, 0, 0, 1040};     // a monitor to the left of the main one
+    CHECK(is(keep_in_reach({-1800, 50, -600, 900}, left, 200), -1800, 50, -600, 900));
+}
+
+static void test_opening() {
+    auto read = [](std::vector<const wchar_t *> a) {
+        a.insert(a.begin(), L"file-db.exe");
+        const OpenRequest r = read_open_args(static_cast<int>(a.size()), const_cast<wchar_t *const *>(a.data()));
+        return (r.new_window ? L"new " : L"") + std::wstring(r.select ? L"select " : L"") + r.path + (r.for_explorer.empty() ? L"" : L"explorer " + r.for_explorer);
+    };
+    CHECK(read({}).empty() && read({L"D:\\a b"}) == L"D:\\a b" && read({L"D:\\a\\"}) == L"D:\\a");
+    CHECK(read({L"D:\""}) == L"D:\\" && read({L"D:"}) == L"D:\\");
+    CHECK(read({L"/select,D:\\a\\b.txt"}) == L"select D:\\a\\b.txt" && read({L"/select,", L"D:\\a, b.txt"}) == L"select D:\\a, b.txt");
+    CHECK(read({L"/e,/select,D:\\a"}) == L"select D:\\a" && read({L"/n,/e,D:\\a"}) == L"D:\\a" && read({L"/root,D:\\a"}) == L"D:\\a");
+    CHECK(read({L"--select", L"D:\\a"}) == L"select D:\\a" && read({L"--new-window", L"D:\\a"}) == L"new D:\\a");
+    CHECK(read({L"\\\\srv\\share\\x"}) == L"\\\\srv\\share\\x" && read({L"file:///D:/a%20b"}) == L"D:\\a b");
+    CHECK(read({L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"}).empty());
+    wchar_t windir[300];
+    GetWindowsDirectoryW(windir, 300);
+    CHECK(same_text(read({L"shell:Windows"}), windir));
+    CHECK(read({L"shell:ControlPanelFolder"}) == L"explorer shell:ControlPanelFolder");
+    wchar_t here[600];
+    GetCurrentDirectoryW(600, here);
+    CHECK(read({L"."}) == here && read({L"sub"}) == join_path(here, L"sub"));
+}
+
+int wmain(int argc, wchar_t **argv) {
+    if (run_details_helper(argc, argv)) return 0;
+    (void)CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    std::wstring base;
+    if ((argc != 2 && argc != 5) || !clean_typed_path(argv[1], base) || base.empty()) {
+        printf("usage: test_app <empty scratch folder>\n");
+        return 2;
+    }
+    CHECK(read(base)->rows.empty());
+    if (g_failed) return 1;
+    if (argc == 5) {
+        const unsigned seed = static_cast<unsigned>(_wtoi(argv[3]));
+        test_following(base, seed % 3 != 0, seed, _wtoi(argv[4]));
+        printf("%d checks, %d failed\n", g_checks, g_failed);
+        return g_failed ? 1 : 0;
+    }
+    test_paths();
+    (void)OleInitialize(nullptr);
+    test_drops();
+    test_listing(base);
+    test_watch(base);
+    test_following(base, true, 1, 12);
+    test_following(base, false, 2, 8);
+    test_columns();
+    test_placement();
+    test_win_e();
+    test_opening();
+    test_switch(base);
+    test_fileops(base);
+    test_details();
+    printf("%d checks, %d failed\n", g_checks, g_failed);
+    return g_failed ? 1 : 0;
+}

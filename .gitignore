@@ -1,0 +1,13 @@
+# Build output
+/build/
+/file-db.exe
+
+# Written by Deep Drive while it runs: settings, and an index of every file name on the computer
+/file-db.ini
+/index/
+*.fdb
+*.changes
+/Back to File Explorer.reg
+
+# Copies of earlier versions
+/backup-*/
