@@ -24,6 +24,7 @@ A file manager with two folder panes, built on the search engine below.
 - **Drag and drop** between the panes, onto folders in a list or in the tree, and to and from other programs. It moves within a drive and copies between drives; hold `Ctrl` to copy or `Shift` to move, or drag with the right button to be asked. In *Details*, drop on a folder's name to put files into it, or anywhere else in the list for the folder on screen. Dropping here never makes a shortcut.
 - **Undo** (`Ctrl+Z`) covers copy, move, drag and drop, rename, new folder and Recycle Bin deletes, until the program closes. Replaced files and permanent deletes cannot be undone.
 - Closing the window while files are being copied hides it; the program ends when the copy has finished.
+- **Find duplicates** (`Ctrl+D`) in the folder on screen, among search results, or on all indexed drives. See [Duplicates](#duplicates).
 - **The index stays current.** While Deep Drive runs, it follows each indexed drive: new, changed, moved and deleted files show up in searches, in results already on screen and in folder sizes, usually within two seconds. At the next start it catches up on what happened in between. See [The index](#the-index).
 - **Searches can be stopped** with `Esc` or by typing something else. The text stays, so you can change it.
 - **A damaged index is reported, not used.** The window reads each new index through once in the background. Folders keep working without one; index again to get search back. Damage to one drive's index leaves the others in use.
@@ -49,8 +50,20 @@ A file manager with two folder panes, built on the search engine below.
 | `Ctrl+N` | New window |
 | `Ctrl+Shift+1` / `Ctrl+Shift+6` | Extra Large / Details |
 | `Ctrl+F` / `Ctrl+L` | Search box / folder path |
+| `Ctrl+D` | Find duplicates in what the pane shows; in a tab of duplicates, look again |
 | `F5` | Refresh |
-| `Esc` | Stop a running search, sort or folder; otherwise clear the search |
+| `Esc` | Stop a running search, sort, folder or comparison; otherwise clear the search |
+
+### Duplicates
+
+*Tools > Find Duplicates* looks for files with the same contents, whatever their names. It covers what the pane shows: the folder with everything inside it, the results of a search, or on *This PC* all indexed drives. Right-click a folder for *Find Duplicates Inside*.
+
+- **The index does the first step.** It knows at once which files share their size with another one, and only those are read. You can leave out small files, and see beforehand how many would be compared. A folder that is not indexed is listed from disk instead.
+- **Then the contents are compared:** first the start and end of each file, and then, where those match, all of it (BLAKE3). That takes from seconds to hours, mostly depending on the drive. The tab shows how far it is, and goes on while you use other tabs. `Esc` stops it and keeps the groups found so far.
+- **The results** have a tab of their own, with the files of each group together. Sort them by any column. They stay until you close the tab, but are not kept when the program closes.
+- **Choose what goes:** select files yourself, or use *Edit > Select All but Newest* or *Oldest*. `Del` moves them to the Recycle Bin, and `Ctrl+Z` brings them back.
+- **One copy always stays.** Deep Drive refuses to recycle every file of a group from here. Right before a file goes, it checks that the file and a copy that stays are still as they were compared. Files of Windows and of installed programs are left alone, and nothing is deleted for good. A hard link takes no space of its own, and is marked as such.
+- Links, and files that are only online, such as in OneDrive, are left out, so nothing gets downloaded.
 
 ### Instead of File Explorer
 
@@ -86,7 +99,7 @@ Not there yet: phones and cameras.
 
 Sizes are the files' logical sizes. A file with several hard links is counted once per link, so `C:\Windows` looks larger than it is.
 
-The engine is C89 (`src/*.c`); the window is C++20 without exceptions, RTTI or a framework (`src/app/`).
+The engine is C89 (`src/*.c`); the window is C++20 without exceptions, RTTI or a framework (`src/app/`). Duplicates are found by the engine of [Dupes](https://github.com/ianrastall/dupes) (`dupes/`): a C17 scanner, and C++23 for the rules on what may go. Only `src/app/duplicates.cpp` talks to it.
 
 ## Architecture Highlights
 
@@ -130,6 +143,12 @@ mkdir $env:TEMP\fdb-follow | Out-Null
 # The engine against 1500 damaged copies of an index of .\src, kept in another empty folder
 mkdir $env:TEMP\fdb-damage | Out-Null
 .\build\test_damage.exe .\src $env:TEMP\fdb-damage 1500
+
+# Finding and recycling duplicates. The last one moves a few small files to the real Recycle Bin and removes them again
+.\build\dupes\test_blake3.exe
+.\build\dupes\test_scan.exe
+.\build\dupes\test_engine.exe
+.\build\dupes\test_recycle.exe
 ```
 
 ## CLI Usage
@@ -171,8 +190,10 @@ To search a drive's index that the window made, name it: `-d index\D.fdb`. The w
 
 ## Licence
 
-Deep Drive and `file-db` are in the public domain under the [Unlicense](LICENSE). The component below is not covered by it.
+Deep Drive and `file-db` are in the public domain under the [Unlicense](LICENSE). The components below are not covered by it.
 
 ## Third-party components
 
 Regular expressions are matched by [PCRE2](https://github.com/PCRE2Project/pcre2), which is linked into both programs under its own licence, see [`third_party/pcre2`](third_party/pcre2/LICENCE.md).
+
+File contents are compared by [BLAKE3](https://github.com/BLAKE3-team/BLAKE3), linked into `file-db.exe`. It may be used under [CC0](third_party/blake3/LICENSE_CC0) or the Apache License 2.0, see [`third_party/blake3`](third_party/blake3).

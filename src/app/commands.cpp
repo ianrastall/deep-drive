@@ -103,6 +103,11 @@ static void send_to(Pane &p, bool move, const std::wstring &folder) {
 void drag_selection(Pane &p) { drag_files(p.list, selected_paths(p)); }
 
 static void remove(Pane &p, bool forever) {
+    if (p.dupe && g_tree_folder.empty()) {     // where at least one copy has to stay
+        if (forever) set_status(L"Duplicates only go to the Recycle Bin. To delete a file for good, go to its folder: Ctrl+Enter.");
+        else dupes_recycle(p);
+        return;
+    }
     FileOp op;
     op.kind = forever ? OpKind::DELETE_FOREVER : OpKind::RECYCLE;
     op.sources = selected_paths(p);
@@ -144,6 +149,12 @@ static void undo_last() {
     start_op(std::move(op));
 }
 
+void app_remember_undo(const std::vector<Change> &changes) {
+    if (changes.empty()) return;
+    app.undo.push_back(changes);
+    if (app.undo.size() > 50) app.undo.erase(app.undo.begin());
+}
+
 void on_file_op(LPARAM lp) {
     auto r = take_result<OpResult>(lp);
     app.running.erase(r->id);
@@ -157,12 +168,11 @@ void on_file_op(LPARAM lp) {
     if (r->replaced) text += L"  " + items(r->replaced) + L" replaced; replacing cannot be undone.";
     set_status(text);
 
-    if (n > 0 && r->kind != OpKind::UNDO) {
-        app.undo.push_back(r->changes);
-        if (app.undo.size() > 50) app.undo.erase(app.undo.begin());
-    }
+    if (r->kind != OpKind::UNDO) app_remember_undo(r->changes);
+    dupes_on_changes(r->changes);
 
     for (Pane &p : app.panes) {
+        if (p.dupe) continue;
         if (p.searching) {
             pane_recheck(p);
             continue;
@@ -295,6 +305,8 @@ HMENU make_menu_bar() {
     line(m);
     add(m, IDM_SELECT_ALL, L"Select &All\tCtrl+A");
     add(m, IDM_INVERT, L"&Invert Selection");
+    add(m, IDM_KEEP_NEWEST, L"Select All but Ne&west");
+    add(m, IDM_KEEP_OLDEST, L"Select All but &Oldest");
     line(m);
     add(m, IDM_COPY_PATH, L"Copy &Full Path\tCtrl+Shift+C");
     add(m, IDM_COPY_NAME, L"Copy &Name");
@@ -328,6 +340,7 @@ HMENU make_menu_bar() {
 
     m = sub(bar, L"&Tools");
     add(m, IDM_FIND, L"&Search\tCtrl+F");
+    add(m, IDM_DUPES, L"Find Du&plicates\tCtrl+D");
     line(m);
     add(m, IDM_INDEX_DRIVE, L"Index Selected &Drive");
     add(m, IDM_INDEX_FOLDER, L"Index &Folder...");
@@ -359,9 +372,11 @@ bool command_enabled(int id) {
         case IDM_PASTE: return is_folder_view(p) && IsClipboardFormatAvailable(CF_HDROP);
         case IDM_NEW_FOLDER: return is_folder_view(p);
         case IDM_UNDO: return !app.undo.empty();
-        case IDM_BACK: return p.searching || !p.back.empty();
+        case IDM_BACK: return !p.dupe && (p.searching || !p.back.empty());
         case IDM_FORWARD: return !p.forward.empty();
-        case IDM_UP: return !p.target.empty();
+        case IDM_UP: return !p.dupe && !p.target.empty();
+        case IDM_DUPES: return !p.dupe || !dupes_can_stop(p);
+        case IDM_KEEP_NEWEST: case IDM_KEEP_OLDEST: return dupes_can_select(p);
         case IDM_INDEX_DRIVE: case IDM_INDEX_FOLDER: return !app.indexer.running();
         case IDM_STOP_INDEX: return app.indexer.running();
         case IDM_STOP: return pane_can_stop(p);
@@ -518,6 +533,11 @@ static void plain_menu(Pane &p, POINT screen) {
         add(m, IDM_VIEW_ICONS, L"Extra Large Icons");
         add(m, IDM_VIEW_DETAILS, L"Details");
         line(m);
+        if (p.dupe) {
+            add(m, IDM_KEEP_NEWEST, L"Select All but Newest");
+            add(m, IDM_KEEP_OLDEST, L"Select All but Oldest");
+            line(m);
+        }
         add(m, IDM_PASTE, L"Paste\tCtrl+V");
         add(m, IDM_NEW_FOLDER, L"New Folder\tCtrl+Shift+N");
         add(m, IDM_UNDO, L"Undo\tCtrl+Z");
@@ -562,6 +582,7 @@ static void ask_for_menu(Pane &p, POINT screen, bool extended, const std::wstrin
         // A shortcut may lead to a folder, which should open here.
         if (folders || (one.size() > 4 && same_text(std::wstring_view(one).substr(one.size() - 4), L".lnk"))) a.handled += L",open,explore";
         if (folders) add(a.after_open, IDM_OPEN_TAB, L"Open in New Tab\tCtrl+Enter");
+        if (folders && what.size() == 1) add(a.after_open, IDM_DUPES_INSIDE, L"Find Duplicates Inside");
         if (what.size() == 1) {
             if (!folders && p.searching) add(a.after_open, IDM_OPEN_TAB, L"Show in Its Folder\tCtrl+Enter");
             add(a.after_open, IDM_OPEN_OTHER, folders ? L"Open in Other Pane" : L"Show in Other Pane");
@@ -751,7 +772,7 @@ static const wchar_t k_keys[] =
     L"Enter\tOpen\nBackspace, Alt+Up\tUp one level\nAlt+Left, Alt+Right\tBack, forward\nTab, F6\tOther pane\n\n"
     L"Ctrl+T, Ctrl+W\tNew tab, close tab\nCtrl+Shift+T\tReopen a closed tab\nCtrl+Tab, Ctrl+1 to 9\tNext tab, that tab\n"
     L"Ctrl+Enter, middle click\tOpen in a new tab\nCtrl+N\tNew window\n\n"
-    L"Ctrl+F\tSearch\nCtrl+L\tAddress box\nEsc\tStop, or clear the search\nF5\tRefresh\n\n"
+    L"Ctrl+F\tSearch\nCtrl+D\tFind duplicates in what is shown\nCtrl+L\tAddress box\nEsc\tStop, or clear the search\nF5\tRefresh\n\n"
     L"Ctrl+X, Ctrl+C, Ctrl+V\tCut, copy, paste\nCtrl+Z\tUndo\nCtrl+A\tSelect all\nF2\tRename\nDel\tMove to the Recycle Bin\n"
     L"Shift+Del\tDelete permanently\nCtrl+Shift+N\tNew folder\nCtrl+Shift+C\tCopy full path\nAlt+Enter\tProperties\n\n"
     L"Ctrl+Shift+1\tExtra large icons\nCtrl+Shift+6\tDetails\n\n"
@@ -800,6 +821,10 @@ void run_command(int id, bool from_toolbar) {
         }
         case IDM_NEW_TAB: tab_new(p, p.target); break;
         case IDM_CLOSE_TAB: tab_close(p, p.tab); break;
+        case IDM_DUPES: dupes_start(p, nullptr); break;
+        case IDM_DUPES_INSIDE: if (one_folder) dupes_start(p, &path); break;
+        case IDM_KEEP_NEWEST: dupes_select(p, true); break;
+        case IDM_KEEP_OLDEST: dupes_select(p, false); break;
         case IDM_REOPEN_TAB: tab_reopen(); break;
         case IDM_NEXT_TAB: tab_step(p, 1); break;
         case IDM_LAST_TAB: tab_step(p, -1); break;

@@ -5,6 +5,7 @@
 #include "../src/app/columns.h"
 #include "../src/app/details.h"
 #include "../src/app/drops.h"
+#include "../src/app/duplicates.h"
 #include "../src/app/explorer.h"
 #include "../src/app/fileops.h"
 #include "../src/app/index.h"
@@ -397,6 +398,183 @@ static void test_fileops(const std::wstring &base) {
     CHECK(!r.message.empty() && r.changes.empty() && !exists(a + L"\\tree\\one.txt"));    // all or nothing
     r = op(OpKind::MOVE, {a + L"\\tree"}, a + L"\\tree\\deep");                        // into itself
     CHECK(exists(a + L"\\tree\\deep\\leaf.txt") && r.changes.empty());
+}
+
+// ---- Duplicates ------------------------------------------------------------
+
+static void write_text(const std::wstring &path, const std::string &s, int age_days) {
+    Handle h(CreateFileW(long_path(path).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr));
+    DWORD wrote = 0;
+    FILETIME t;
+    GetSystemTimeAsFileTime(&t);
+    ULARGE_INTEGER u = {{t.dwLowDateTime, t.dwHighDateTime}};
+    u.QuadPart -= static_cast<uint64_t>(age_days) * 864000000000ull;
+    t = {u.LowPart, u.HighPart};
+    CHECK(h && WriteFile(h.get(), s.data(), static_cast<DWORD>(s.size()), &wrote, nullptr) && SetFileTime(h.get(), nullptr, nullptr, &t));
+}
+static IndexPtr index_folder(const std::wstring &dir, const std::wstring &db) {
+    const std::string root = to_utf8(dir);
+    const char *roots[] = {root.c_str()};
+    CHECK(fdb_build(to_utf8(db).c_str(), roots, 1, nullptr, nullptr, nullptr, 0) == FDB_OK);
+    return SearchIndex::open(db);
+}
+static std::vector<uint32_t> rows_named(const Listing &l, std::initializer_list<const wchar_t *> names) {
+    std::vector<uint32_t> out;
+    std::wstring scratch;
+    for (uint32_t i = 0; i < l.count(); ++i) for (const wchar_t *n : names) if (l.row(i, scratch).name == n) out.push_back(i);
+    CHECK(out.size() == names.size());
+    return out;
+}
+
+static void test_duplicates(const std::wstring &base) {
+    const std::wstring dir = base + L"\\dupes", sub = dir + L"\\sub \x65e5";
+    make_dir(dir);
+    make_dir(sub);
+    const std::string big(200000, 'b'), mid(3000, 'm');
+    std::string near_big = big;
+    near_big[100000] = 'x';                    // where only a full comparison looks
+    write_text(dir + L"\\big1.bin", big, 3);
+    write_text(sub + L"\\big2.bin", big, 1);
+    write_text(dir + L"\\big3.bin", big, 2);
+    write_text(dir + L"\\almost.bin", near_big, 1);
+    write_text(dir + L"\\a.txt", mid, 5);
+    write_text(sub + L"\\z.txt", mid, 6);
+    write_text(dir + L"\\alone.txt", "all alone", 1);
+    write_text(dir + L"\\empty1", "", 1);
+    write_text(dir + L"\\empty2", "", 1);
+    write_text(dir + L"\\late.txt", "abc", 1);
+    write_text(dir + L"\\later.txt", "abc", 1);
+    const IndexPtr ix = index_folder(dir, base + L"\\dupes.fdb");
+    const IndexSetPtr set = only(ix);
+    CHECK(ix != nullptr);
+
+    // What the index says
+    auto known = std::make_shared<Candidates>();
+    SearchRequest rq;
+    SearchOutcome o = find_candidates(set, rq, nullptr, *known);
+    CHECK(o.message.empty() && !o.damaged && !o.not_indexed && known->files.size() == 8);
+    CHECK(known->files[0].size == 200000 && known->files[3].size == 200000 && known->files[4].size == 3000 && known->files[7].size == 3);
+    CHECK(known->count(1) == 8 && known->count(3001) == 4 && known->count(200000) == 4 && known->count(200001) == 0);
+    Candidates some;
+    rq.inside = sub;
+    CHECK(find_candidates(set, rq, nullptr, some).message.empty() && some.files.empty());
+    rq.inside = base;
+    CHECK(find_candidates(set, rq, nullptr, some).not_indexed);
+    CHECK(find_candidates(nullptr, rq, nullptr, some).not_indexed);
+    rq.inside.clear();
+    rq.text = L"\\.txt$";
+    some = {};
+    CHECK(find_candidates(set, rq, nullptr, some).message.empty() && some.files.size() == 4);
+    rq.by_size = true;
+    rq.min_size = 0;
+    rq.max_size = 100;
+    some = {};
+    CHECK(find_candidates(set, rq, nullptr, some).message.empty() && some.files.size() == 2);
+    Cancel stop = make_cancel();
+    *stop = true;
+    some = {};
+    CHECK(!find_candidates(set, rq, stop, some).damaged);
+
+    // Behind the index's back
+    write_text(dir + L"\\late.txt", "abcd", 1);
+    CHECK(DeleteFileW((dir + L"\\big3.bin").c_str()));
+    write_text(dir + L"\\big3.bin", big, 2);
+
+    bool sampled = false, hashed = false;
+    DupeSource from;
+    from.known = known;
+    DupeScan scan = find_duplicates(from, nullptr, [&](const DupeProgress &g) {
+        sampled = sampled || g.stage == DupeProgress::SAMPLING;
+        hashed = hashed || g.stage == DupeProgress::HASHING;
+        CHECK(g.done <= g.total);
+    });
+    CHECK(scan.found && !scan.stopped && scan.message.empty() && hashed);
+    if (!scan.found) return;
+    Duplicates &d = *scan.found;
+    CHECK(d.groups() == 2 && d.summary().starts_with(L"2 groups of identical files, 5 files. Keeping one of each frees "));
+    CHECK(d.summary().find(L"unreadable or just changed: 1") != std::wstring::npos);
+
+    // Without an index; the same is found
+    DupeSource walk;
+    walk.folder = dir;
+    CHECK(find_duplicates(walk, nullptr, nullptr).found->groups() == 2);
+    walk.min_size = 100000;
+    DupeScan large = find_duplicates(walk, nullptr, nullptr);
+    CHECK(large.found->groups() == 1 && large.found->summary().find(L"left out") != std::wstring::npos);
+    walk.folder = dir + L"\\gone";
+    CHECK(!find_duplicates(walk, nullptr, nullptr).found && !find_duplicates(walk, nullptr, nullptr).message.empty());
+    scan = find_duplicates(from, stop, nullptr);
+    CHECK(scan.stopped && scan.found && scan.found->groups() == 0);
+
+    // Groups stay together, whatever the order
+    scan = find_duplicates(from, nullptr, nullptr);
+    Duplicates &r = *scan.found;
+    ListingPtr l = r.listing({COL_SIZE, true});
+    CHECK(l->kind == Listing::DUPLICATES && l->count() == 5);
+    CHECK(!l->look(0).shaded && !l->look(2).shaded && l->look(3).shaded && l->look(4).shaded);
+    l = l->sorted({COL_NAME, false});
+    CHECK(names(*l) == L"a.txt|z.txt|big1.bin|big2.bin|big3.bin");
+    CHECK(names(*l->sorted({COL_NAME, true})) == L"z.txt|a.txt|big3.bin|big2.bin|big1.bin");
+    CHECK(names(*l->sorted({COL_MODIFIED, true})) == L"big2.bin|big3.bin|big1.bin|a.txt|z.txt");
+    CHECK(names(*l->sorted({COL_FOLDER, false})).ends_with(L"z.txt") || names(*l->sorted({COL_FOLDER, false})).ends_with(L"big2.bin"));
+    CHECK(l->find(l->key(3)) == 3 && l->path(3) == sub + L"\\big2.bin");
+    CHECK(l->find_all({l->key(4), l->key(0)}) == (std::vector<uint32_t>{0, 4}));
+
+    // One copy stays
+    CHECK(r.all_but_one(*l, true) == (std::vector<uint32_t>{1, 2, 4}));
+    CHECK(r.all_but_one(*l, false) == (std::vector<uint32_t>{0, 3, 4}));
+    Duplicates::Choice c = r.choose(*l, {0, 1, 2});
+    CHECK(c.whole_groups == 1 && c.files == 0 && !r.work());
+    c = r.choose(*l, {1, 2, 4});
+    CHECK(c.whole_groups == 0 && c.files == 3 && c.refused == 0 && c.bytes == 403000);
+    std::shared_ptr<const RecycleWork> work = r.work();
+    CHECK(work && !r.work() && r.choose(*l, {1}).files == 0 && !r.check() && r.all_but_one(*l, true).empty());
+
+    // Changed since: big2 was to stay, and big3 is no copy any more
+    write_text(dir + L"\\big3.bin", near_big, 0);
+    RecycleOutcome done = recycle_duplicates(*work, nullptr, nullptr);
+    CHECK(!done.stopped && done.changes.size() == 2);
+    CHECK(!exists(dir + L"\\big1.bin") && exists(dir + L"\\big3.bin") && exists(sub + L"\\big2.bin") && exists(dir + L"\\a.txt") && !exists(sub + L"\\z.txt"));
+    const std::wstring said = r.apply(done);
+    CHECK(said.starts_with(L"Moved to the Recycle Bin: 2 files of 3.") && said.find(L"has changed: 1.") != std::wstring::npos);
+    CHECK(r.choose(*l, {1}).files == 0 && r.all_but_one(*l, true).empty());     // older rows mean nothing now
+    l = r.listing({COL_NAME, false});
+    CHECK(names(*l) == L"big2.bin|big3.bin" && !l->look(0).dim && l->look(1).dim);
+    c = r.choose(*l, {1});
+    CHECK(c.files == 0 && c.refused == 1);
+    CHECK(r.choose(*l, {0}).whole_groups == 1);          // the only good copy left
+    FileOp back;
+    back.kind = OpKind::UNDO;
+    back.undo = done.changes;
+    CHECK(do_file_op(nullptr, back, true).message.empty());
+    CHECK(size_of(dir + L"\\big1.bin") == big.size() && size_of(sub + L"\\z.txt") == mid.size());
+
+    // Following what happens to the files
+    walk.folder = dir;
+    walk.min_size = 1;
+    scan = find_duplicates(walk, nullptr, nullptr);
+    Duplicates &f = *scan.found;
+    CHECK(f.groups() == 3 && f.check() && !f.apply(*check_duplicates(*f.check(), nullptr)));
+    CHECK(!f.follow({{Change::CREATED, L"", dir + L"\\a.txt"}, {Change::MOVED, L"C:\\other", L"C:\\new"}}));
+    const std::wstring sub2 = dir + L"\\renamed";
+    CHECK(MoveFileW(sub.c_str(), sub2.c_str()));
+    CHECK(f.follow({{Change::MOVED, sub, sub2}}) && !f.apply(*check_duplicates(*f.check(), nullptr)));
+    l = f.listing({COL_NAME, false});
+    CHECK(l->count() == 6 && l->path(rows_named(*l, {L"z.txt"})[0]) == sub2 + L"\\z.txt");
+    CHECK(f.choose(*l, rows_named(*l, {L"z.txt"})).files == 1);
+    work = f.work();
+    done = recycle_duplicates(*work, nullptr, nullptr);
+    CHECK(done.changes.size() == 1 && !exists(sub2 + L"\\z.txt"));          // found where it is now
+    f.apply(done);
+    CHECK(f.groups() == 2);
+    write_text(sub2 + L"\\big2.bin", big, 0);           // same contents, new date
+    const auto before = f.check();
+    CHECK(DeleteFileW((dir + L"\\almost.bin").c_str()));
+    CHECK(f.apply(*check_duplicates(*f.check(), nullptr)) && f.groups() == 1);
+    CHECK(!f.apply(*check_duplicates(*before, nullptr)) || f.groups() <= 1);  // an answer from before
+    CHECK(f.follow({{Change::RECYCLED, dir, L"C:\\bin"}}) && f.groups() == 0 && f.summary().starts_with(L"No duplicates left"));
+    back.undo = done.changes;                             // nothing stays in the Recycle Bin
+    CHECK(do_file_op(nullptr, back, true).message.empty() && exists(sub2 + L"\\z.txt"));
 }
 
 static void test_columns() {
@@ -854,6 +1032,7 @@ int wmain(int argc, wchar_t **argv) {
     test_opening();
     test_switch(base);
     test_fileops(base);
+    test_duplicates(base);
     test_details();
     printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

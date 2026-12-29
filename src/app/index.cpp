@@ -229,18 +229,21 @@ static fdb_bool on_match(fdb_u32 id, const char *, size_t, fdb_u16, void *ctx) {
     return (c->ids.size() & 0xFFFu) == 0 && cancelled(c->cancel) ? FDB_FALSE : FDB_TRUE;
 }
 
-SearchOutcome run_search(const IndexSetPtr &index, const SearchRequest &rq, Order order, const Cancel &cancel) {
-    SearchOutcome out;
+// Finds the IDs of what matches, in no useful order. If that fails, `out` says why.
+static bool find_ids(const IndexSetPtr &index, const SearchRequest &rq, const Cancel &cancel, std::vector<uint32_t> &ids,
+                     SearchListing::Facts &facts, SearchOutcome &out) {
     auto refuse = [&](const wchar_t *why) {
         out.message = why;
         out.clear = true;
-        return out;
+        return false;
     };
     if (!index || index->parts().empty()) {
+        out.not_indexed = true;
         return refuse(L"Nothing is indexed yet. Choose a drive above and click Index Selected Drive to search it.");
     }
     const DriveIndex *only = nullptr;
     if (!rq.inside.empty() && !(only = index->drive_of(rq.inside))) {
+        out.not_indexed = true;
         return refuse(L"This folder is not in the index, so it cannot be searched yet.");
     }
     bool sizes = false, dates = false;
@@ -249,6 +252,7 @@ SearchOutcome run_search(const IndexSetPtr &index, const SearchRequest &rq, Orde
         sizes = sizes || d.base->info().has_sizes;
         dates = dates || d.base->info().has_dates;
     }
+    out.not_indexed = !sizes;                  // so its files have to be looked at
     if (rq.by_size && !sizes) return refuse(L"This index has no file sizes. Index the drive again to search by size.");
     if (rq.by_date && !dates) return refuse(L"This index has no dates. Index the drive again to search by date.");
 
@@ -273,7 +277,7 @@ SearchOutcome run_search(const IndexSetPtr &index, const SearchRequest &rq, Orde
     o.stop_data        = const_cast<Cancel *>(&cancel);
 
     Collector found{{}, 0, cancel};
-    SearchListing::Facts facts = {0, 0, only != nullptr, 0};
+    facts = {0, 0, only != nullptr, 0};
     bool there = !only;
     for (const IndexSet::Part &p : index->parts()) {
         if (only && p.drive != only) continue;
@@ -283,7 +287,7 @@ SearchOutcome run_search(const IndexSetPtr &index, const SearchRequest &rq, Orde
             if (st == FDB_ERR_DAMAGED) {
                 out.damaged = true;
                 out.culprit = p.drive->base;
-                return out;
+                return false;
             }
             if (st != FDB_OK) continue;        // it can be in the file, among the changes, or both
             there = true;
@@ -294,23 +298,32 @@ SearchOutcome run_search(const IndexSetPtr &index, const SearchRequest &rq, Orde
         found.first = p.first;
         const fdb_status_t st = fdb_search(p.index->get(), pattern.c_str(), pattern.size(), &o, on_match, &found,
                                            &stats, err, sizeof(err));
-        if (cancelled(cancel)) return out;
+        if (cancelled(cancel)) return false;
         if (st != FDB_OK) {
             out.damaged = st == FDB_ERR_DAMAGED;
             out.culprit = p.drive->base;
             out.message = to_wide(err[0] ? err : fdb_status_str(st));
-            return out;
+            return false;
         }
         facts.ms += static_cast<double>(stats.total_time_us) / 1000.0;
         facts.failed += stats.entries_failed;
     }
-    if (!there) return refuse(L"This folder is not in the index, so it cannot be searched yet.");
-    for (size_t i = 0; i < found.ids.size(); ++i) {
+    ids = std::move(found.ids);
+    out.not_indexed = !there;
+    return there || refuse(L"This folder is not in the index, so it cannot be searched yet.");
+}
+
+SearchOutcome run_search(const IndexSetPtr &index, const SearchRequest &rq, Order order, const Cancel &cancel) {
+    SearchOutcome out;
+    std::vector<uint32_t> ids;
+    SearchListing::Facts facts = {};
+    if (!find_ids(index, rq, cancel, ids, facts, out)) return out;
+    for (size_t i = 0; i < ids.size(); ++i) {
         fdb_entry_view_t e;
         if ((i & 0xFFFF) == 0 && cancelled(cancel)) return out;
-        if (index->entry(found.ids[i], e) && !(e.flags & FDB_ENTRY_DIR) && e.size != FDB_SIZE_UNKNOWN) facts.total += e.size;
+        if (index->entry(ids[i], e) && !(e.flags & FDB_ENTRY_DIR) && e.size != FDB_SIZE_UNKNOWN) facts.total += e.size;
     }
-    auto listing = std::make_shared<SearchListing>(index, std::move(found.ids), facts, order);
+    auto listing = std::make_shared<SearchListing>(index, std::move(ids), facts, order);
     const fdb_status_t st = listing->sort(cancel);
     if (st == FDB_OK) {
         out.listing = std::move(listing);
@@ -323,4 +336,61 @@ SearchOutcome run_search(const IndexSetPtr &index, const SearchRequest &rq, Orde
 
 IndexSetPtr index_of(const Listing &l) {
     return l.kind == Listing::SEARCH ? static_cast<const SearchListing &>(l).index() : nullptr;
+}
+
+// ---- Files that may be copies of each other --------------------------------
+
+// What is in a Recycle Bin or belongs to the file system is nobody's copy.
+static bool is_kept_by_windows(const IndexSet &index, uint32_t id) {
+    const IndexSet::Part &part = index.part_of(id);
+    const uint32_t first = part.first;
+    std::string_view below;                    // the name one level under the root
+    fdb_entry_view_t e;
+    for (int depth = 0; depth < 4096 && index.entry(id, e); ++depth) {
+        if (e.parent_id == FDB_NO_PARENT) break;
+        below = {e.name, e.name_len};
+        id = first + e.parent_id;
+    }
+    return part.drive->root.size() == 3 && (below.size() == 12 || below.size() == 25) &&
+           (same_text(to_wide(below), L"$RECYCLE.BIN") || same_text(to_wide(below), L"System Volume Information"));
+}
+
+// Leaves only sizes that occur more than once. `files` is sorted by size.
+static void drop_single_sizes(std::vector<Candidates::File> &files) {
+    size_t kept = 0;
+    for (size_t i = 0, end; i < files.size(); i = end) {
+        for (end = i + 1; end < files.size() && files[end].size == files[i].size;) ++end;
+        if (end - i > 1) for (size_t k = i; k < end; ++k) files[kept++] = files[k];
+    }
+    files.resize(kept);
+}
+
+size_t Candidates::count(uint64_t min_size) const {
+    return static_cast<size_t>(std::partition_point(files.begin(), files.end(), [&](const File &f) { return f.size >= min_size; }) - files.begin());
+}
+
+SearchOutcome find_candidates(const IndexSetPtr &index, SearchRequest rq, const Cancel &cancel, Candidates &found) {
+    SearchOutcome out;
+    std::vector<uint32_t> ids;
+    SearchListing::Facts facts = {};
+    rq.type = FDB_TYPE_FILE;
+    if (!rq.by_size) rq.max_size = FDB_SIZE_UNKNOWN - 1;
+    rq.min_size = std::max<fdb_u64>(rq.by_size ? rq.min_size : 1, 1);
+    rq.by_size = true;
+    if (!find_ids(index, rq, cancel, ids, facts, out)) return out;
+    found.index = index;
+    found.files.reserve(ids.size());
+    for (size_t i = 0; i < ids.size(); ++i) {
+        fdb_entry_view_t e;
+        if ((i & 0xFFFF) == 0 && cancelled(cancel)) return out;
+        if (index->entry(ids[i], e)) found.files.push_back({e.size, ids[i]});
+    }
+    std::vector<uint32_t>().swap(ids);
+    std::sort(found.files.begin(), found.files.end(), [](const Candidates::File &a, const Candidates::File &b) {
+        return a.size != b.size ? a.size > b.size : a.id < b.id;
+    });
+    drop_single_sizes(found.files);
+    std::erase_if(found.files, [&](const Candidates::File &f) { return is_kept_by_windows(*index, f.id); });
+    drop_single_sizes(found.files);
+    return out;
 }

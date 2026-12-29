@@ -44,7 +44,7 @@ static void show_sort_arrow(Pane &p) {
 
 void pane_capture_columns(Pane &p) {
     const size_t n = p.slots.size();
-    if (p.layout < 0 || p.layout > 1 || n == 0) return;
+    if (p.layout < 0 || p.layout == 2 || n == 0) return;
     std::vector<int> order(n);
     if (!ListView_GetColumnOrderArray(p.list, static_cast<int>(n), order.data())) return;
     std::vector<ShownColumn> c;
@@ -88,14 +88,14 @@ static void build_columns(Pane &p, int layout) {
 
 // Show the columns for what the pane is showing.
 static void use_layout(Pane &p) {
-    const int want = p.searching ? 1 : p.rows && p.rows->kind == Listing::DRIVES ? 2 : 0;
+    const int want = p.dupe ? 3 : p.searching ? 1 : p.rows && p.rows->kind == Listing::DRIVES ? 2 : 0;
     if (want == p.layout) return;
     pane_capture_columns(p);
     build_columns(p, want);
 }
 
 void pane_toggle_column(Pane &p, int id) {
-    if (p.layout < 0 || p.layout > 1 || id == COL_NAME) return;
+    if (p.layout < 0 || p.layout == 2 || id == COL_NAME) return;
     pane_capture_columns(p);
     std::vector<ShownColumn> &c = p.columns[p.layout];
     if (!std::erase_if(c, [&](const ShownColumn &x) { return x.id == id; })) c.push_back({id, column_def(id).width});
@@ -108,9 +108,12 @@ static std::vector<ShownColumn> search_columns() {
     return c;
 }
 
+// Copies often have the same name, so where they are matters most.
+std::vector<ShownColumn> duplicate_columns() { return {{COL_NAME, 200}, {COL_FOLDER, 300}, {COL_SIZE, 84}, {COL_MODIFIED, 140}, {COL_TYPE, 170}}; }
+
 void pane_reset_columns(Pane &p) {
-    if (p.layout < 0 || p.layout > 1) return;
-    p.columns[p.layout] = p.layout == 1 ? search_columns() : default_columns();
+    if (p.layout < 0 || p.layout == 2) return;
+    p.columns[p.layout] = p.layout == 3 ? duplicate_columns() : p.layout == 1 ? search_columns() : default_columns();
     build_columns(p, p.layout);
 }
 
@@ -222,6 +225,21 @@ static void show_rows(Pane &p, ListingPtr rows, RowKey select, const Place &keep
         }
     }
     show_sort_arrow(p);
+    SendMessageW(p.list, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(p.list, nullptr, TRUE);
+}
+
+void pane_replace_rows(Pane &p, ListingPtr rows) {
+    if (p.busy) *p.cancel = true;              // sorting the old ones
+    p.busy = false;
+    p.request++;
+    KillTimer(app.hwnd, IDT_BUSY + static_cast<UINT_PTR>(p.index()));
+    show_rows(p, std::move(rows), {}, place_of(p));
+}
+
+void pane_select_rows(Pane &p, const std::vector<uint32_t> &rows) {
+    SendMessageW(p.list, WM_SETREDRAW, FALSE, 0);
+    select_rows(p, rows);
     SendMessageW(p.list, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(p.list, nullptr, TRUE);
 }
@@ -339,6 +357,10 @@ static void clear_query(Pane &p) {
 }
 
 void pane_open(Pane &p, const std::wstring &path, const RowKey &select) {
+    if (p.dupe) {
+        tab_new(p, path, select);
+        return;
+    }
     p.place = {};
     p.nav = Pane::NAV_NEW;
     clear_query(p);
@@ -357,6 +379,7 @@ void pane_open(Pane &p, const std::wstring &path, const RowKey &select) {
 void pane_leave(Pane &p) {
     if (!p.renaming.empty()) ListView_CancelEditLabel(p.list);
     if (p.index() == app.active) query_from_screen();
+    if (p.dupe) dupes_left(p);
     if (p.rows) {
         p.place = place_of(p);
         // Only the paths mean anything once the index has changed.
@@ -378,9 +401,15 @@ void pane_leave(Pane &p) {
 void pane_enter(Pane &p) {
     if (p.index() == app.active) query_to_controls(p.query);
     pane_show_path(p);
-    EnableWindow(p.btn_up, !p.path.empty());
+    EnableWindow(p.btn_up, !p.path.empty() && !p.dupe);
+    if (p.dupe) p.rows = dupes_rows(p);
     set_text(p.lbl_info, p.rows ? p.rows->summary() : std::wstring());
     show_rows(p, p.rows, {}, p.rows ? p.place : Place());
+    if (p.dupe) {
+        p.place = {};
+        dupes_entered(p);
+        return;
+    }
     if (p.has_query()) {
         pane_run_query(p);
     } else if (p.rows && p.path == p.target) {
@@ -404,6 +433,11 @@ void pane_open_typed(Pane &p) {
         MessageBeep(MB_ICONWARNING);
         return;
     }
+    if (p.dupe) {
+        tab_new(p, rq.path, {}, true, true);
+        SetFocus(p.list);
+        return;
+    }
     rq.typed = true;
     p.place = {};
     p.nav = Pane::NAV_NEW;
@@ -414,7 +448,7 @@ void pane_open_typed(Pane &p) {
 }
 
 void pane_go_up(Pane &p) {
-    if (p.target.empty()) return;
+    if (p.target.empty() || p.dupe) return;
     const std::wstring up = parent_path(p.target);
     if (p.searching && p.query.in_folder && !up.empty()) {
         p.path = p.target = up;
@@ -428,6 +462,7 @@ void pane_go_up(Pane &p) {
 }
 
 void pane_go(Pane &p, bool forward) {
+    if (p.dupe) return;
     if (p.searching && !forward) {
         pane_open(p, p.target);                // back from the results to the folder
         return;
@@ -442,6 +477,10 @@ void pane_go(Pane &p, bool forward) {
 }
 
 void pane_refresh(Pane &p) {
+    if (p.dupe) {
+        dupes_check(p);
+        return;
+    }
     if (p.searching || p.has_query()) {
         p.checked.clear();
         pane_run_query(p);
@@ -468,6 +507,20 @@ static void search_in_background(Pane &p, ResultKind kind) {
     });
 }
 
+// A search typed in a tab for duplicates gets its own, without disturbing the typing.
+static void search_in_new_tab(Pane &p) {
+    if (!p.has_query()) return;
+    const HWND focus = GetFocus();
+    DWORD from = 0, to = 0;
+    SendMessageW(focus, EM_GETSEL, reinterpret_cast<WPARAM>(&from), reinterpret_cast<LPARAM>(&to));
+    TabState t;
+    t.path = t.target = p.target;
+    t.query = p.query;
+    query_to_controls(p.query = {});
+    tab_add(p, std::move(t));
+    if (focus && GetFocus() == focus) SendMessageW(focus, EM_SETSEL, from, static_cast<LPARAM>(to));
+}
+
 void pane_run_query(Pane &p) {
     Filters f = resolve_filters(p.query);
     if (f.size_invalid) {
@@ -477,6 +530,10 @@ void pane_run_query(Pane &p) {
     }
     if (f.date_invalid) {
         set_text(p.lbl_info, L"Date not understood. Try  2024  or  > 2024-05-17  or  last 7 days");
+        return;
+    }
+    if (p.dupe) {
+        search_in_new_tab(p);
         return;
     }
     if (!p.has_query()) {
@@ -517,9 +574,9 @@ static void sort_in_background(Pane &p) {
 }
 
 void pane_sort(Pane &p, Order order) {
-    if (p.layout != 2 && !column_sortable(order.column, p.searching)) {
+    if (p.layout != 2 && (!column_sortable(order.column, p.searching) || (p.dupe && order.column == COL_CREATED))) {
         set_text(p.lbl_info, std::wstring(L"Cannot sort by ") + column_def(order.column).title +
-                 (p.searching ? L" in search results." : L" yet."));
+                 (p.dupe ? L" here." : p.searching ? L" in search results." : L" yet."));
         return;
     }
     p.order = order;
@@ -536,10 +593,17 @@ void pane_set_order(Pane &p, int column) {
 
 // ---- Stopping --------------------------------------------------------------
 
-bool pane_can_stop(const Pane &p) { return p.busy && p.rows && p.busy_with != ResultKind::REFRESH && p.busy_with != ResultKind::AGAIN; }
+bool pane_can_stop(const Pane &p) {
+    if (p.dupe && dupes_can_stop(p)) return true;
+    return p.busy && p.rows && p.busy_with != ResultKind::REFRESH && p.busy_with != ResultKind::AGAIN;
+}
 
 void pane_stop(Pane &p) {
     if (!pane_can_stop(p)) return;
+    if (p.dupe && dupes_can_stop(p)) {
+        dupes_stop(p);
+        return;
+    }
     *p.cancel = true;
     p.request++;                               // its answer may already be on the way
     p.busy = false;
@@ -565,7 +629,7 @@ void pane_stop(Pane &p) {
 static void check_indexes(bool again);
 
 // An index contradicts itself or cannot be read. Its answers cannot be trusted.
-static void give_up_index(const IndexPtr &damaged) {
+void give_up_index(const IndexPtr &damaged) {
     app.catalog.give_up(damaged);
     show_index_status(true);
 }
@@ -587,6 +651,7 @@ static void keep_checked(Pane &p, const IndexSetPtr &now) {
 // What is on screen may not match the index any more. Look again soon, but not more
 // often than people can follow, nor for more than about a tenth of the time.
 static void mark_outdated(Pane &p) {
+    if (p.dupe) return;                        // too much work to do again unasked
     if (std::exchange(p.outdated, true)) return;
     const ULONGLONG rest = p.searching ? std::clamp<ULONGLONG>(10 * p.search_ms, 2000, 10000) : std::max<ULONGLONG>(10000, 20 * p.read_ms);
     const ULONGLONG since = GetTickCount64() - p.updated_at;
@@ -949,7 +1014,7 @@ static void on_get_text(Pane &p, NMLVDISPINFOW *di) {
 
 // Hidden and cut items, and results that are no longer on disk, are drawn in grey.
 static bool is_faded(Pane &p, uint32_t i, const RowView &v, const Checked *c) {
-    if ((c && c->missing) || ((c ? c->attributes : v.attributes) & FILE_ATTRIBUTE_HIDDEN)) return true;
+    if (p.rows->look(i).dim || (c && c->missing) || ((c ? c->attributes : v.attributes) & FILE_ATTRIBUTE_HIDDEN)) return true;
     return !app.cut.empty() && app.cut.count(p.rows->path(i)) > 0;
 }
 
@@ -969,6 +1034,12 @@ bool pane_over_name(const Pane &p, int row, POINT client) {
     return client.x >= icon.left && client.x < label.right;
 }
 
+// Behind every other group of duplicates
+static COLORREF shade() {
+    const COLORREF a = theme_colors()->panel, b = theme_colors()->hot;
+    return RGB((GetRValue(a) + GetRValue(b)) / 2, (GetGValue(a) + GetGValue(b)) / 2, (GetBValue(a) + GetBValue(b)) / 2);
+}
+
 static void draw_icon_item(Pane &p, HDC hdc, uint32_t i) {
     static std::wstring scratch;
     const RowView v = p.rows->row(i, scratch);
@@ -978,7 +1049,7 @@ static void draw_icon_item(Pane &p, HDC hdc, uint32_t i) {
     const UINT state = ListView_GetItemState(p.list, static_cast<int>(i), LVIS_SELECTED | LVIS_FOCUSED);
     const bool active = GetFocus() == p.list;
     const bool lit = (state & LVIS_SELECTED) || p.drop_row == static_cast<int>(i);
-    HBRUSH bg = CreateSolidBrush(!lit ? col->panel : active || p.drop_row == static_cast<int>(i) ? col->selected : col->selected_dim);
+    HBRUSH bg = CreateSolidBrush(!lit ? (p.rows->look(i).shaded ? shade() : col->panel) : active || p.drop_row == static_cast<int>(i) ? col->selected : col->selected_dim);
     FillRect(hdc, &cell, bg);
     DeleteObject(bg);
     if (active && (state & LVIS_FOCUSED)) {
@@ -1010,6 +1081,12 @@ static LRESULT on_draw(Pane &p, NMLVCUSTOMDRAW *cd) {
         return CDRF_SKIPDEFAULT;
     }
     if (is_faded(p, i, p.rows->row(i, scratch), checked_row(p, i))) cd->clrText = theme_colors()->text_dim;
+    if (p.rows->look(i).shaded) {
+        cd->clrTextBk = shade();
+        HBRUSH under_icon = CreateSolidBrush(shade());
+        FillRect(cd->nmcd.hdc, &cd->nmcd.rc, under_icon);
+        DeleteObject(under_icon);
+    }
     if (p.drop_row == static_cast<int>(i)) cd->clrTextBk = theme_colors()->selected;
     return CDRF_DODEFAULT;
 }

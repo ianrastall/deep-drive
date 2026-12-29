@@ -30,6 +30,7 @@ static int count(const Pane &p) { return static_cast<int>(p.tabs.size()); }
 std::wstring tab_folder(const Pane &p, int n) { return state(p, n).target; }
 
 static std::wstring title(const TabState &t) {
+    if (t.dupe) return dupes_title(*t.dupe);
     if (t.has_query()) return L"Search: " + (!t.query.text.empty() ? t.query.text : t.target.empty() ? std::wstring(L"This PC") : leaf_name(t.target));
     return t.target.empty() ? std::wstring(L"This PC") : leaf_name(t.target);
 }
@@ -111,14 +112,25 @@ void tab_select(Pane &p, int n) {
     swap_in(p, n);
 }
 
+static bool is_full(const Pane &p) {
+    if (count(p) < 200) return false;
+    set_status(L"This pane already has 200 tabs.");
+    return true;
+}
+
+void tab_add(Pane &p, TabState t) {
+    if (is_full(p)) return;
+    t.icons = p.icons;
+    p.tabs.insert(p.tabs.begin() + p.tab + 1, std::move(t));
+    tab_select(p, p.tab + 1);
+    tabs_update(p);
+}
+
 void tab_new(Pane &p, const std::wstring &path, const RowKey &select, bool front, bool typed) {
-    if (count(p) >= 200) {
-        set_status(L"This pane already has 200 tabs.");
-        return;
-    }
+    if (is_full(p)) return;
     TabState t;
     t.target = path;
-    t.order = p.order;
+    t.order = p.dupe ? Order() : p.order;
     t.icons = p.icons;
     t.select = select;
     t.typed = typed;
@@ -143,8 +155,12 @@ void tab_close(Pane &p, int n) {
         set_status(L"A pane keeps its last tab.");
         return;
     }
-    app.closed_tabs.emplace_back(p.index(), state(p, n).target);
-    if (app.closed_tabs.size() > 30) app.closed_tabs.erase(app.closed_tabs.begin());
+    if (state(p, n).dupe) {
+        dupes_closed(n == p.tab ? static_cast<TabState &>(p) : p.tabs[static_cast<size_t>(n)]);
+    } else {
+        app.closed_tabs.emplace_back(p.index(), state(p, n).target);
+        if (app.closed_tabs.size() > 30) app.closed_tabs.erase(app.closed_tabs.begin());
+    }
     if (n == p.tab) {
         pane_leave(p);
         static_cast<TabState &>(p) = TabState();
@@ -187,7 +203,7 @@ static void tab_menu(Pane &p, int n, POINT screen) {
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, NEW, L"New Tab\tCtrl+T");
     if (n >= 0) {
-        AppendMenuW(m, MF_STRING | (count(p) > 1 ? 0u : MF_GRAYED), OTHER_PANE, L"Move to Other Pane");
+        AppendMenuW(m, MF_STRING | (count(p) > 1 && !state(p, n).dupe ? 0u : MF_GRAYED), OTHER_PANE, L"Move to Other Pane");
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING | (count(p) > 1 ? 0u : MF_GRAYED), CLOSE, L"Close Tab\tCtrl+W");
         AppendMenuW(m, MF_STRING | (count(p) > 1 ? 0u : MF_GRAYED), OTHERS, L"Close Other Tabs");

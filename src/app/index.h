@@ -101,8 +101,19 @@ struct SearchOutcome {
     bool         clear = false;                // the rows on screen no longer apply
     bool         damaged = false;              // an index is
     IndexPtr     culprit;                      // that one, if known
+    bool         not_indexed = false;          // the folder to search in is not there
 };
 SearchOutcome run_search(const IndexSetPtr &index, const SearchRequest &rq, Order order, const Cancel &cancel);
+
+// Files that share their size with another one, largest first. All others have no copy.
+struct Candidates {
+    struct File { uint64_t size; uint32_t id; };
+    IndexSetPtr       index;
+    std::vector<File> files;
+    size_t count(uint64_t min_size) const;     // that are at least so large
+};
+// Among what `rq` finds. The outcome has no listing; a message or `damaged` if it failed.
+SearchOutcome find_candidates(const IndexSetPtr &index, SearchRequest rq, const Cancel &cancel, Candidates &found);
 
 // What a search listing's row IDs belong to.
 IndexSetPtr index_of(const Listing &search_listing);

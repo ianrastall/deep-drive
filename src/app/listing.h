@@ -54,9 +54,11 @@ public:
     // Null if cancelled, or if the index the rows come from turns out to be damaged.
     virtual std::shared_ptr<const Listing> sorted(Order order, const Cancel &cancel = {}) const = 0;
     virtual bool         same_rows(const Listing &) const { return false; }
+    struct Look { bool shaded = false, dim = false; };
+    virtual Look         look(uint32_t) const { return {}; }
 
     // Identifies the class without RTTI.
-    enum Kind { FOLDER, DRIVES, SEARCH };
+    enum Kind { FOLDER, DRIVES, SEARCH, DUPLICATES };
     const Kind kind;
     Order      order;
 protected:

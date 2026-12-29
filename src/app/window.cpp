@@ -94,16 +94,26 @@ static void save_settings() {
         ini_set(k_pane_section[i], L"view", p.icons ? L"extra_large" : L"details");
         ini_set(k_pane_section[i], L"columns", columns_to_text(p.columns[0]));
         ini_set(k_pane_section[i], L"search_columns", columns_to_text(p.columns[1]));
-        ini_set(k_pane_section[i], L"sort_column", std::to_wstring(p.order.column));
-        ini_set(k_pane_section[i], L"sort_descending", std::to_wstring(p.order.descending));
+        ini_set(k_pane_section[i], L"duplicate_columns", columns_to_text(p.columns[3]));
+        if (!p.dupe) {
+            ini_set(k_pane_section[i], L"sort_column", std::to_wstring(p.order.column));
+            ini_set(k_pane_section[i], L"sort_descending", std::to_wstring(p.order.descending));
+        }
         auto shown = [](const std::wstring &f) { return f.empty() ? std::wstring(L"This PC") : f; };
         ini_set(k_pane_section[i], L"folder", shown(p.target));
-        const int n = static_cast<int>(p.tabs.size());
+        std::vector<std::wstring> folders;     // duplicates are not kept, unless there is nothing else
+        int current = 0;
+        for (int t = 0; t < static_cast<int>(p.tabs.size()); ++t) {
+            if ((t == p.tab ? p.dupe : p.tabs[static_cast<size_t>(t)].dupe) && p.tabs.size() > 1) continue;
+            if (t <= p.tab) current = static_cast<int>(folders.size());
+            folders.push_back(tab_folder(p, t));
+        }
+        const int n = static_cast<int>(folders.size());
         ini_set(k_pane_section[i], L"tabs", std::to_wstring(n));
-        ini_set(k_pane_section[i], L"current_tab", std::to_wstring(p.tab));
+        ini_set(k_pane_section[i], L"current_tab", std::to_wstring(current));
         // One more is emptied, which ends the list should the count be wrong.
         for (int t = 0; t <= n; ++t) {
-            ini_set(k_pane_section[i], (L"tab" + std::to_wstring(t)).c_str(), t < n ? shown(tab_folder(p, t)) : L"");
+            ini_set(k_pane_section[i], (L"tab" + std::to_wstring(t)).c_str(), t < n ? shown(folders[static_cast<size_t>(t)]) : L"");
         }
     }
     for (size_t i = 0; i < 8; ++i) ini_set(L"recent", std::to_wstring(i + 1).c_str(), i < app.recent.size() ? app.recent[i] : L"");
@@ -130,6 +140,7 @@ static void load_settings() {
         p.icons = ini_text(k_pane_section[i], L"view", L"details") == L"extra_large";
         p.columns[0] = columns_from_text(ini_text(k_pane_section[i], L"columns", L""));
         p.columns[1] = columns_from_text(ini_text(k_pane_section[i], L"search_columns", L"name,size,type,modified,folder"));
+        p.columns[3] = columns_from_text(ini_text(k_pane_section[i], L"duplicate_columns", columns_to_text(duplicate_columns()).c_str()));
     }
     for (int i = 1; i <= 8; ++i) {
         std::wstring f = ini_text(L"recent", std::to_wstring(i).c_str(), L"");
@@ -694,7 +705,8 @@ static void on_command(int id, int code) {
             }
             break;
         case IDC_BTN_CLEAR:
-            pane_open(app.pane(), app.pane().target);
+            if (app.pane().dupe) query_to_controls(app.pane().query = {});
+            else pane_open(app.pane(), app.pane().target);
             SetFocus(app.edt_search);
             break;
         case IDC_CHK_NOCASE:
@@ -880,6 +892,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == IDT_SEARCH) run_query_now();
             else if (wp == IDT_MENU) menu_on_timer();
             else if (wp == IDT_OPEN) open_when_free();
+            else if (wp == IDT_DUPES) dupes_on_timer();
             else if (wp == IDT_WARM) { KillTimer(hwnd, IDT_WARM); app.menu.warm(); run_in_background(win_e_check); }
             else if (wp == IDT_SELECTION) { KillTimer(hwnd, IDT_SELECTION); update_bars(); }
             else if (wp == IDT_BUSY || wp == IDT_BUSY + 1) pane_on_timer(app.panes[wp - IDT_BUSY], IDT_BUSY);
@@ -935,6 +948,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_APP_DRIVES:         on_drives(*take_result<std::vector<DriveInfo>>(lp)); return 0;
         case WM_APP_STATUS:         set_status(*take_result<std::wstring>(lp)); return 0;
         case WM_APP_FILE_OP:        on_file_op(lp); return 0;
+        case WM_APP_DUPES:          dupes_on_news(lp); return 0;
         case WM_APP_DETAILS:        pane_on_details(lp); return 0;
         case WM_APP_INDEX_CHECKED:  index_on_checked(lp); return 0;
         case WM_APP_DRIVE_UPDATE:   index_on_update(lp); return 0;
@@ -1019,6 +1033,7 @@ static bool on_shortcut(const MSG &m) {
             case 'T': return command(IDM_NEW_TAB);
             case 'W': case VK_F4: return command(IDM_CLOSE_TAB);
             case 'N': return command(IDM_NEW_WINDOW);
+            case 'D': return !shift && command(IDM_DUPES);
         }
         if (!shift && m.wParam >= '1' && m.wParam <= '9') {
             const int n = static_cast<int>(p.tabs.size());
@@ -1073,6 +1088,12 @@ static bool on_shortcut(const MSG &m) {
                 SendMessageW(app.cmb_date, CB_GETDROPPEDSTATE, 0, 0)) {
                 return false;
             }
+            if (p.dupe) {                      // what took long to find stays
+                if (query_from_screen(); p.has_query()) query_to_controls(p.query = {});
+                else dupes_stop(p);
+                SetFocus(p.list);
+                return true;
+            }
             // Too quick to have been seen running: whoever pressed Esc meant the search itself.
             if (pane_can_stop(p) && GetTickCount64() - p.started >= 250) {
                 KillTimer(app.hwnd, IDT_SEARCH);
@@ -1117,6 +1138,20 @@ void dispatch_message(MSG &m) {
     TranslateMessage(&m);
     DispatchMessageW(&m);
 }
+
+#ifdef FDB_TEST_HOOKS
+// Windows puts questions where people can see them. A test must not disturb anyone.
+static LRESULT CALLBACK keep_questions_away(int code, WPARAM wp, LPARAM lp) {
+    if (code == HCBT_ACTIVATE) {
+        wchar_t cls[16] = L"";
+        HWND h = reinterpret_cast<HWND>(wp);
+        if (GetClassNameW(h, cls, 16) && lstrcmpW(cls, L"#32770") == 0) {
+            SetWindowPos(h, nullptr, -30000, 300, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+#endif
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     int argc = 0, helper_exit = 0;
@@ -1183,6 +1218,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     if (GetEnvironmentVariableW(L"FDB_TEST_QUIET", nullptr, 0)) {
         SetWindowPos(hwnd, nullptr, -30000, 100, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         show = SW_SHOWNOACTIVATE;
+        SetWindowsHookExW(WH_CBT, keep_questions_away, nullptr, GetCurrentThreadId());
     }
 #endif
     ShowWindow(hwnd, show);

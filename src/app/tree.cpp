@@ -154,7 +154,7 @@ LRESULT tree_on_notify(NMHDR *hdr) {
             auto *n = reinterpret_cast<Node *>(t->itemNew.lParam);
             if (app.syncing || !t->itemNew.hItem || !n || t->action == TVC_UNKNOWN) return 0;
             Pane &p = app.pane();
-            if (p.searching && p.query.in_folder) {
+            if (p.searching && !p.dupe && p.query.in_folder) {
                 p.path = p.target = n->path;
                 pane_show_path(p);
                 pane_run_query(p);

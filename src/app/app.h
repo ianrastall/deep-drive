@@ -31,7 +31,7 @@ enum {
     IDT_SELECTION = 230,
     IDT_OUTDATED = 240,  // + pane
     IDT_MENU = 250,
-    IDT_WARM, IDT_OPEN
+    IDT_WARM, IDT_OPEN, IDT_DUPES
 };
 
 // Menu and toolbar commands
@@ -43,6 +43,7 @@ enum {
     IDM_UP, IDM_OTHER_PANE, IDM_FIND, IDM_ADDRESS, IDM_INDEX_DRIVE, IDM_INDEX_FOLDER, IDM_STOP_INDEX, IDM_KEYS,
     IDM_ABOUT, IDM_ASCENDING, IDM_DESCENDING, IDM_STOP, IDM_OPEN_TAB, IDM_NEW_TAB, IDM_CLOSE_TAB, IDM_REOPEN_TAB,
     IDM_NEXT_TAB, IDM_LAST_TAB, IDM_NEW_WINDOW, IDM_STAND_IN, IDM_WIN_E,
+    IDM_DUPES, IDM_DUPES_INSIDE, IDM_KEEP_NEWEST, IDM_KEEP_OLDEST,
     IDM_PLACE = 1100,            // + place
     IDM_SORT = 1200,             // + column
     IDM_COLUMN = 1300,           // + column
@@ -67,7 +68,8 @@ enum {
     WM_APP_INDEX_CHECKED,    // IndexCheck
     WM_APP_DRIVE_UPDATE,     // DriveUpdate
     WM_APP_MENU,             // MenuEvent
-    WM_APP_OPEN              // OpenRequest
+    WM_APP_OPEN,             // OpenRequest
+    WM_APP_DUPES             // DupeNews
 };
 
 // What the search row says. Each pane remembers its own.
@@ -103,6 +105,8 @@ struct Place {
     std::vector<RowKey> chosen;
 };
 
+struct DupeTab;                      // dupeview.cpp
+
 // What a tab remembers while another one is on screen. The pane is its own current tab.
 struct TabState {
     std::wstring path;               // folder on screen (or under the search); empty = This PC
@@ -122,6 +126,7 @@ struct TabState {
     Place        place;              // to return to
     RowKey       select;             // once it is first read
     bool         typed = false;      // `target` came from outside, and may be a file
+    std::shared_ptr<DupeTab> dupe;   // set in a tab that looks for duplicates. It is also `searching`
 
     bool has_query() const;
 };
@@ -132,9 +137,9 @@ struct Pane : TabState {
     std::vector<TabState> tabs;      // the current one's place is empty
     int          tab = 0;
 
-    // Columns, for folders [0] and for search results [1]. This PC has its own.
-    std::vector<ShownColumn> columns[2];
-    int              layout = -1;    // 0, 1, or 2 = This PC
+    // Columns, for folders [0], search results [1] and duplicates [3]. Those of This PC [2] are fixed.
+    std::vector<ShownColumn> columns[4];
+    int              layout = -1;    // which of them are on screen
     std::vector<int> slots;          // the list's column number -> Column
 
     enum { NAV_NEW, NAV_BACK, NAV_FORWARD } nav = NAV_NEW;
@@ -289,6 +294,7 @@ void pane_go(Pane &p, bool forward);
 void pane_set_view(Pane &p, bool icons);
 void pane_toggle_column(Pane &p, int id);
 void pane_reset_columns(Pane &p);
+std::vector<ShownColumn> duplicate_columns();
 void pane_fit_columns(Pane &p);
 void pane_capture_columns(Pane &p);            // widths and order, from the screen
 void pane_make_icon_list(Pane &p);             // after a DPI change
@@ -307,6 +313,9 @@ void pane_on_changed(int which);
 void pane_on_timer(Pane &p, UINT_PTR base);
 LRESULT pane_on_list_notify(Pane &p, NMHDR *hdr);
 void panes_on_restored();                      // after having been minimized
+void pane_replace_rows(Pane &p, ListingPtr rows);     // keeping selection and scroll position
+void pane_select_rows(Pane &p, const std::vector<uint32_t> &rows);
+void give_up_index(const IndexPtr &damaged);
 void index_on_update(LPARAM lp);
 void index_on_checked(LPARAM lp);
 void show_index_status(bool always);           // or only in place of an earlier one
@@ -325,9 +334,27 @@ void destination_menu(bool move, const RECT &button);
 void rename_item(Pane &p, const std::wstring &path, const std::wstring &new_name);
 void on_file_op(LPARAM lp);
 uint64_t start_op(FileOp op);
+void app_remember_undo(const std::vector<Change> &changes);
 void drag_selection(Pane &p);
 void on_clipboard_changed();
 bool command_enabled(int id);
+
+// dupeview.cpp. Those that take a pane expect a tab for duplicates on screen, except dupes_start.
+void dupes_start(Pane &p, const std::wstring *folder);        // null: among what the pane shows, or again
+std::wstring dupes_title(const DupeTab &d);
+ListingPtr dupes_rows(const Pane &p);
+void dupes_entered(Pane &p);
+void dupes_left(TabState &t);
+void dupes_closed(TabState &t);
+bool dupes_can_stop(const Pane &p);
+void dupes_stop(Pane &p);
+void dupes_check(Pane &p);                     // whether the files are still there
+bool dupes_can_select(const Pane &p);
+void dupes_select(Pane &p, bool newest);       // all but the newest, or all but the oldest
+void dupes_recycle(Pane &p);                   // what is selected
+void dupes_on_changes(const std::vector<Change> &changes);
+void dupes_on_news(LPARAM lp);
+void dupes_on_timer();
 
 // dragdrop.cpp
 void drops_init();
@@ -344,6 +371,7 @@ int  tabs_height();
 void tabs_update(Pane &p);                     // titles
 void tab_select(Pane &p, int n);
 void tab_new(Pane &p, const std::wstring &path, const RowKey &select = {}, bool front = true, bool typed = false);
+void tab_add(Pane &p, TabState t);             // beside the current one, and shows it
 void tab_close(Pane &p, int n);
 void tab_reopen();
 void tab_step(Pane &p, int by);
