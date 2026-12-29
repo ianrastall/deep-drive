@@ -1,5 +1,6 @@
 #include "journal.h"
 
+#include <algorithm>
 #include <winioctl.h>
 
 #ifndef FSCTL_READ_UNPRIVILEGED_USN_JOURNAL
@@ -14,34 +15,19 @@ static constexpr DWORD k_reasons =
 
 Journal::Journal(const std::wstring &drive)
     : volume_(CreateFileW((L"\\\\.\\" + drive.substr(0, 2)).c_str(), FILE_TRAVERSE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                          nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr)),
-      event_(CreateEventW(nullptr, TRUE, FALSE, nullptr)), buf_(256 * 1024 / 8) {}
-
-bool Journal::request(uint64_t id, uint64_t position, bool wait, HANDLE stop, DWORD &got) {
-    READ_USN_JOURNAL_DATA rq = {};
-    rq.StartUsn = static_cast<USN>(position);
-    rq.ReasonMask = k_reasons;
-    rq.BytesToWaitFor = wait ? 1 : 0;
-    rq.UsnJournalID = id;
-    OVERLAPPED ov = {};
-    ov.hEvent = event_.get();
-    ResetEvent(event_.get());
-    got = 0;
-    if (!DeviceIoControl(volume_.get(), FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, &rq, sizeof(rq), buf_.data(),
-                         static_cast<DWORD>(buf_.size() * 8), nullptr, &ov) && GetLastError() != ERROR_IO_PENDING) return false;
-    bool stopped = false;
-    if (stop) {
-        HANDLE both[2] = {stop, event_.get()};
-        stopped = WaitForMultipleObjects(2, both, FALSE, INFINITE) == WAIT_OBJECT_0;
-        if (stopped) CancelIoEx(volume_.get(), &ov);
-    }
-    const bool ok = GetOverlappedResult(volume_.get(), &ov, &got, TRUE) != 0;
-    return ok && !stopped && got >= sizeof(USN);
-}
+                          nullptr, OPEN_EXISTING, 0, nullptr)), buf_(256 * 1024 / 8) {}
 
 Journal::Result Journal::read(uint64_t id, uint64_t &position, std::vector<uint64_t> &folders) {
     DWORD got = 0;
-    if (!request(id, position, false, nullptr, got)) {
+    READ_USN_JOURNAL_DATA rq = {};
+    rq.StartUsn = static_cast<USN>(position);
+    rq.ReasonMask = k_reasons;
+    rq.UsnJournalID = id;
+    // NEVER set BytesToWaitFor. Windows then finishes the request inside whichever program
+    // changes a file next, and writes the answer to the address of `buf_` in THAT program's
+    // memory. Versions 0.7.2 and 0.7.3 did, and so could damage what others were writing.
+    if (!DeviceIoControl(volume_.get(), FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, &rq, sizeof(rq), buf_.data(),
+                         static_cast<DWORD>(buf_.size() * 8), &got, nullptr) || got < sizeof(USN)) {
         const DWORD e = GetLastError();
         return e == ERROR_JOURNAL_ENTRY_DELETED || e == ERROR_JOURNAL_NOT_ACTIVE || e == ERROR_JOURNAL_DELETE_IN_PROGRESS ||
                e == ERROR_INVALID_PARAMETER ? LOST : FAILED;
@@ -67,8 +53,16 @@ Journal::Result Journal::read(uint64_t id, uint64_t &position, std::vector<uint6
 }
 
 bool Journal::wait(uint64_t id, uint64_t position, HANDLE stop) {
-    DWORD got = 0;
-    // Windows wakes this up when something changes, but often cannot pass on what. That is
-    // no matter: it is read next.
-    return request(id, position, true, stop, got) || (GetLastError() == ERROR_INVALID_USER_BUFFER && WaitForSingleObject(stop, 0) != WAIT_OBJECT_0);
+    for (;;) {
+        // Asking where the journal ends reads nothing from the disk.
+        USN_JOURNAL_DATA j = {};
+        DWORD got = 0;
+        if (!DeviceIoControl(volume_.get(), FSCTL_QUERY_USN_JOURNAL, nullptr, 0, &j, sizeof(j), &got, nullptr)) return false;
+        const uint64_t end = static_cast<uint64_t>(j.NextUsn);
+        if (j.UsnJournalID != id || end > std::max(position, seen_)) {
+            seen_ = end;
+            return true;
+        }
+        if (WaitForSingleObject(stop, 500) == WAIT_OBJECT_0) return false;
+    }
 }
