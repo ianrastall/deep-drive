@@ -4,7 +4,14 @@
 #include "text.h"
 
 static const wchar_t k_arg[] = L"--win-e", k_class[] = L"DeepDriveWinE", k_value[] = L"Deep Drive Win+E";
-static const wchar_t k_run_key[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+static std::wstring run_key() {
+#ifdef FDB_TEST_HOOKS
+    wchar_t base[256];
+    const DWORD n = GetEnvironmentVariableW(L"FDB_TEST_REG", base, 256);
+    if (n > 0 && n < 256) return std::wstring(base) + L"\\Run";
+#endif
+    return L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+}
 enum { WM_WINE_OPEN = WM_APP + 1, WM_WINE_RENEW };
 // No keyboard has this key. Win and this one together are a shortcut of our own: pressing it on
 // the user's behalf gives us the right to come to the front, and keeps the Start menu closed.
@@ -13,7 +20,7 @@ enum { VK_NOBODY = 0xE8 };
 static std::wstring command() { return L"\"" + this_program() + L"\" " + k_arg; }
 
 // Its title is the program it belongs to.
-static HWND helper_window() { return FindWindowW(k_class, this_program().c_str()); }
+static HWND helper_window(const std::wstring &program = this_program()) { return FindWindowW(k_class, program.c_str()); }
 
 static bool start(const std::wstring &line) {
     std::wstring text = line;
@@ -28,24 +35,38 @@ static bool start(const std::wstring &line) {
     return true;
 }
 
-bool win_e_is_on() {
+static std::wstring in_registry() {
     std::wstring now(2048, L'\0');
     DWORD n = static_cast<DWORD>(now.size() * sizeof(wchar_t));
-    if (RegGetValueW(HKEY_CURRENT_USER, k_run_key, k_value, RRF_RT_REG_SZ, nullptr, now.data(), &n) != ERROR_SUCCESS) return false;
-    return same_text(now.c_str(), command());
+    if (RegGetValueW(HKEY_CURRENT_USER, run_key().c_str(), k_value, RRF_RT_REG_SZ, nullptr, now.data(), &n) != ERROR_SUCCESS) return {};
+    return now.c_str();
+}
+
+bool win_e_is_on() { return same_text(in_registry(), command()); }
+
+std::wstring win_e_owner() {
+    const std::wstring now = in_registry();
+    const size_t end = now.find(L'"', 1);
+    return now.empty() || now[0] != L'"' || end == std::wstring::npos ? std::wstring() : now.substr(1, end - 1);
+}
+
+bool win_e_close(const std::wstring &program) {
+    HWND h = helper_window(program);
+    if (h) PostMessageW(h, WM_CLOSE, 0, 0);
+    return h != nullptr;
 }
 
 bool win_e_turn_on() {
     const std::wstring c = command();
-    if (RegSetKeyValueW(HKEY_CURRENT_USER, k_run_key, k_value, REG_SZ, c.c_str(), static_cast<DWORD>((c.size() + 1) * sizeof(wchar_t))) != ERROR_SUCCESS) return false;
+    if (RegSetKeyValueW(HKEY_CURRENT_USER, run_key().c_str(), k_value, REG_SZ, c.c_str(), static_cast<DWORD>((c.size() + 1) * sizeof(wchar_t))) != ERROR_SUCCESS) return false;
     if (helper_window() || start(c)) return true;
     win_e_turn_off();
     return false;
 }
 
 void win_e_turn_off() {
-    if (win_e_is_on()) RegDeleteKeyValueW(HKEY_CURRENT_USER, k_run_key, k_value);
-    if (HWND h = helper_window()) PostMessageW(h, WM_CLOSE, 0, 0);
+    if (win_e_is_on()) RegDeleteKeyValueW(HKEY_CURRENT_USER, run_key().c_str(), k_value);
+    win_e_close(this_program());
 }
 
 void win_e_check() {
@@ -84,6 +105,10 @@ static LRESULT CALLBACK on_key(int code, WPARAM wp, LPARAM lp) {
 
 // Apart from the window's thread, which may have to wait for a disk.
 static DWORD WINAPI watch_keys(void *) {
+#ifdef FDB_TEST_HOOKS
+    // The keyboard belongs to whoever is working at this computer.
+    if (GetEnvironmentVariableW(L"FDB_TEST_QUIET", nullptr, 0)) return 0;
+#endif
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     g_hook = SetWindowsHookExW(WH_KEYBOARD_LL, on_key, GetModuleHandleW(nullptr), 0);
     for (MSG m; GetMessageW(&m, nullptr, 0, 0) > 0;) {

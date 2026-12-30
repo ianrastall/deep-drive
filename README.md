@@ -2,11 +2,18 @@
 
 A fast two-pane file manager for Windows with instant search across whole drives.
 
-**[Download the latest release](https://github.com/ianrastall/deep-drive/releases/latest)** for 64-bit Windows 10 or 11. Unpack the zip into a folder of your own that can stay where it is, such as `C:\Tools\Deep Drive`, and start `file-db.exe`. There is nothing to install: settings and the index are kept in that folder. The program is not signed, so Windows SmartScreen may warn about it.
+**[Download the latest release](https://github.com/ianrastall/deep-drive/releases/latest)** for 64-bit Windows 10 or 11. There are two ways to have it:
 
-It is built on `file-db` (`fdb`), an engine that also works on its own:
+- **Installed:** run `DeepDriveSetup.exe`. It needs no administrator, adds *Deep Drive* to the Start menu, and is removed like any other program. Running a newer one updates it. If an unpacked copy opens your folders already, the first start offers to take over its settings and index.
+- **Portable:** unpack the zip into a folder of your own that can stay where it is, such as `C:\Tools\Deep Drive`, and start `file-db.exe`. The file `portable.txt` in it makes it keep everything in that folder.
 
-Ultra-lightweight ANSI C89 file indexer and 100% error-free PCRE2-JIT regular expression search engine, accelerated by a compact 256-entry block trigram index and inline x86-64 SIMD assembly.
+The program is not signed, so Windows SmartScreen may warn about it.
+
+**Where your things are:** the settings (`file-db.ini`), the `index` folder and what else is mentioned below are in Deep Drive's *data folder*. For the installed version that is `%LOCALAPPDATA%\Deep Drive`, for the portable one its own folder. Removing the installed version hands folders and Win+E back to File Explorer and deletes the index; your settings stay.
+
+It is part of Oberon, a set of Windows programs with a C17 core and a C++23 window; [notes for development](HANDOFF.md). It is built on `file-db` (`fdb`), an engine that also works on its own:
+
+Ultra-lightweight C17 file indexer and 100% error-free PCRE2-JIT regular expression search engine, accelerated by a compact 256-entry block trigram index and inline x86-64 SIMD assembly.
 
 Designed as a reusable static C library (`libfdb_core`, [`include/fdb.h`](include/fdb.h)) with a thin standalone CLI (`fdb.exe`), ready to snap directly underneath a lightweight TUI or GUI file browser.
 
@@ -31,7 +38,7 @@ A file manager with two folder panes, built on the search engine below.
 - **The index stays current.** While Deep Drive runs, it follows each indexed drive: new, changed, moved and deleted files show up in searches, in results already on screen and in folder sizes, usually within two seconds. At the next start it catches up on what happened in between. See [The index](#the-index).
 - **Searches can be stopped** with `Esc` or by typing something else. The text stays, so you can change it.
 - **A damaged index is reported, not used.** The window reads each new index through once in the background. Folders keep working without one; index again to get search back. Damage to one drive's index leaves the others in use.
-- **Dark mode by default.** Settings are kept in `file-db.ini` next to the program.
+- **Dark mode by default.** Settings are kept in `file-db.ini` in the data folder.
 - **Search by size, type and date**, with or without a regular expression:
   - *Size*: pick one, or type `> 100 MB`, `<= 4k`, `10 MB - 2 GB`, `= 0`. A plain `100 MB` means at least that. 1 KB = 1024 bytes.
   - *Type*: pick a group such as *Videos*, or type extensions: `pdf, docx`.
@@ -78,12 +85,12 @@ Press *Assistant* in the toolbar, and then one of its two buttons, *Suggest Bett
 - **It makes mistakes**, above all when a name says little about the file. It never looks inside.
 - Up to 300 files at a time. On a graphics card with 6 GB, 20 files take about 10 seconds; without one, several times as long. It takes about 3 GB of memory, starts when you first ask, and ends when you close the assistant, or after five minutes without a question.
 
-**To set it up**, put two things into one folder, for example `model` beside `file-db.exe`. If it is another folder, the assistant asks for it:
+**To set it up**, put two things into one folder, for example `model` in the data folder. If it is another folder, the assistant asks for it:
 
 1. [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) for Windows: everything in the zip file whose name ends in `bin-win-vulkan-x64.zip`. Deep Drive starts its `llama-server.exe` as a separate program, so a fault in it or in a graphics driver cannot take the window along.
 2. A model in the GGUF format. Deep Drive was tried out with Qwen3.5-4B (`Q4_K_M`, 3 GB) and does not use its thinking mode, which is too slow for this. The older Qwen3-4B made more mistakes.
 
-If it does not start, `model.log` beside the program has what llama.cpp said.
+If it does not start, `model.log` in the data folder has what llama.cpp said.
 
 ### Instead of File Explorer
 
@@ -91,7 +98,7 @@ If it does not start, `model.log` beside the program has what llama.cpp said.
 
 - **`Win+E`** has a command of its own: *Tools > Open Deep Drive with Win+E*. Since autumn 2026 Windows 11 starts File Explorer for it without looking at any setting, so a small background process (`file-db.exe --win-e`, under 2 MB) has to catch the key. It starts when you sign in, and ignores all other keys. While a program that runs as administrator is in front, Windows hides keys from it, and `Win+E` opens File Explorer.
 - **To go back**, choose the command again. Everything is put back as it was.
-- **If Deep Drive is gone or does not start**, open `Back to File Explorer.reg` in its folder. It is written before anything is changed. Before you move or delete the program's folder, switch back first.
+- **If Deep Drive is gone or does not start**, open `Back to File Explorer.reg` in the data folder. It is written before anything is changed. Before you move or delete the folder of a portable copy, switch back first. Uninstalling does it for you.
 - Only your own user settings change (`HKEY_CURRENT_USER\Software\Classes`, under `Directory`, `Drive` and the old `Win+E` entry, and a `Run` entry for the new way), and no Windows files. What was there before is noted under `HKEY_CURRENT_USER\Software\Deep Drive`.
 - Programs that start `explorer.exe` by name still get File Explorer.
 
@@ -105,7 +112,7 @@ From a command line or a shortcut:
 
 ### The index
 
-Each drive has an index file of its own in the `index` folder beside the program, and one search covers them all. Choose a drive, or *All drives of this computer*, and click *Index Selected Drive*. Windows asks for administrator permission once, for the fast scan of NTFS drives. After that no more indexing is needed.
+Each drive has an index file of its own in the `index` folder in the data folder, and one search covers them all. Choose a drive, or *All drives of this computer*, and click *Index Selected Drive*. Windows asks for administrator permission once, for the fast scan of NTFS drives. After that no more indexing is needed.
 
 - **NTFS drives:** Windows keeps a journal of changes, also while Deep Drive is closed. Reading it needs no administrator rights. If the journal has moved on too far, for example after months, the status bar says that changes were missed; index the drive again.
 - **exFAT and FAT drives** have no journal. Deep Drive compares the whole drive with its index after each start, at the lowest priority, and follows changes from then on.
@@ -119,7 +126,7 @@ Not there yet: phones and cameras.
 
 Sizes are the files' logical sizes. A file with several hard links is counted once per link, so `C:\Windows` looks larger than it is.
 
-The engine is C89 (`src/*.c`); the window is C++20 without exceptions, RTTI or a framework (`src/app/`). Duplicates are found by the engine of [Dupes](https://github.com/ianrastall/dupes) (`dupes/`): a C17 scanner, and C++23 for the rules on what may go. Only `src/app/duplicates.cpp` talks to it.
+The engine is C17 (`src/*.c`); the window is C++23 without exceptions, RTTI or a framework (`src/app/`). Duplicates are found by the engine of [Dupes](https://github.com/ianrastall/dupes) (`dupes/`): a C17 scanner, and C++23 for the rules on what may go. Only `src/app/duplicates.cpp` talks to it.
 
 ## Architecture Highlights
 
@@ -134,7 +141,7 @@ The engine is C89 (`src/*.c`); the window is C++20 without exceptions, RTTI or a
   - Implements Russ Cox's sound regex-to-trigram boolean query calculus (`AND` / `OR` / `ALL`) across literals, alternations, counted quantifiers, lazy/possessive modifiers, and cross-boundary prefixes/suffixes.
   - Conservatively widens ambiguous or non-literal constructs (lookarounds, backreferences, inline flags, Unicode cross-script case folds) to `ALL`, then verifies surviving blocks with **native x86-64 PCRE2-JIT**.
 - **Hand-Tuned x86-64 Inline Assembly ([`src/asm_x64.S`](src/asm_x64.S), [`src/asm_x64.h`](src/asm_x64.h)):**
-  - `cpuid` + `xgetbv` runtime feature detection (with portable C89 fallbacks).
+  - `cpuid` + `xgetbv` runtime feature detection (with portable C17 fallbacks).
   - **SSE2 16-byte branchless byte folder** (`movdqu`, `pmovmskb`, signed `paddb`/`pcmpgtb` range mask, `pcmpeqb`/`pxor`) validating 7-bit ASCII, folding `A-Z` → `a-z`, and normalizing `\` → `/` across 16 bytes simultaneously.
   - **AVX2 256-bit bitset engine** (`vpand`, `vpor`, `vzeroupper`) plus **`bsfq`** and **`popcntq`** hardware bit scanning.
 - **Hardware-Aware Crawler & Direct NTFS `$MFT` Mode ([`src/crawler.c`](src/crawler.c)):**

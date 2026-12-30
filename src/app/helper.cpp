@@ -12,6 +12,15 @@ std::wstring quoted_arg(const std::wstring &arg) {
     return out + L"\"";
 }
 
+std::wstring program_of(DWORD pid) {
+    Handle p(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    std::wstring s(32768, L'\0');
+    DWORD n = static_cast<DWORD>(s.size());
+    if (!p || !QueryFullProcessImageNameW(p.get(), 0, s.data(), &n)) return {};
+    s.resize(n);
+    return s;
+}
+
 std::wstring this_program() {
     std::wstring exe(32768, L'\0');
     exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));

@@ -17,6 +17,7 @@
 #include "../src/app/overlay.h"
 #include "../src/app/paths.h"
 #include "../src/app/placement.h"
+#include "../src/app/setup.h"
 #include "../src/app/space.h"
 #include "../src/app/suggest.h"
 #include "../src/app/text.h"
@@ -1013,8 +1014,64 @@ static void test_switch(const std::wstring &base) {
         CHECK(now.find(L"command") == std::wstring::npos && now.find(L"Before") == std::wstring::npos);
         CHECK(!with || now.find(L"=2:110,0,111,0,110,0,101,0,0,0,") != std::wstring::npos);
         RegDeleteTreeW(HKEY_CURRENT_USER, root.c_str());
+        // Without its notes a copy that is being removed still leaves nothing that points to it.
+        set_value(classes, L"x", REG_SZ, L"x");
+        if (with) set_value(classes + L"\\Directory\\shell\\ShareX\\command", nullptr, REG_SZ, L"sharex \"%1\"");
+        CHECK(sw.owner().empty() && sw.turn_on(undo) && same_text(sw.owner(), L"D:\\Some where\\file-db.exe") && other.owner() == sw.owner());
+        CHECK(RegDeleteTreeW(HKEY_CURRENT_USER, notes.c_str()) == ERROR_SUCCESS);
+        const std::wstring without = dump(root);
+        other.let_go();                        // not its own
+        CHECK(sw.is_on() && dump(root) == without);
+        sw.let_go();
+        CHECK(!sw.is_on() && dump(root).find(L"file-db.exe") == std::wstring::npos);
+        CHECK(!with || dump(root).find(L"ShareX") != std::wstring::npos);
+        if (!with) CHECK(dump(root).find(L"Directory") == std::wstring::npos);
+        RegDeleteTreeW(HKEY_CURRENT_USER, root.c_str());
     }
     CHECK(DeleteFileW(undo.c_str()));
+}
+
+static std::string content(const std::wstring &path) {
+    Handle h(CreateFileW(long_path(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+    std::string s(1 << 16, 0);
+    DWORD n = 0;
+    if (!h || !ReadFile(h.get(), s.data(), static_cast<DWORD>(s.size()), &n, nullptr)) return "none";
+    s.resize(n);
+    return s;
+}
+
+static void test_setup(const std::wstring &base) {
+    const std::wstring root = base + L"\\set up", prog = root + L"\\prog", local = root + L"\\local", exe = prog + L"\\file-db.exe";
+    for (const std::wstring &d : {root, prog, local}) make_dir(d);
+    DataPlace d = data_place(exe, local);
+    CHECK(!d.portable && d.folder == local + L"\\Deep Drive");
+    d = data_place(exe, L"");                  // nowhere else to go
+    CHECK(d.portable && d.folder == prog);
+    for (const wchar_t *mark : {L"\\portable.txt", L"\\file-db.ini"}) {
+        write_file(prog + mark, 1);
+        d = data_place(exe, local);
+        CHECK(d.portable && d.folder == prog && DeleteFileW((prog + mark).c_str()));
+    }
+    // From an older copy
+    const std::wstring to = data_place(exe, local).folder;
+    std::wstring trouble;
+    CHECK(!copy_belongings(prog, to, nullptr, trouble) && !trouble.empty());       // no settings there
+    WritePrivateProfileStringW(L"window", L"dark", L"0", (prog + L"\\file-db.ini").c_str());
+    trouble.clear();
+    CHECK(copy_belongings(prog, to, nullptr, trouble) && trouble.empty() && GetPrivateProfileIntW(L"window", L"dark", 9, (to + L"\\file-db.ini").c_str()) == 0);
+    CHECK(content(to + L"\\index\\C.fdb") == "none" && DeleteFileW((to + L"\\file-db.ini").c_str()));
+    for (const wchar_t *f : {L"\\index", L"\\model"}) make_dir(prog + f);
+    write_file(prog + L"\\index\\C.fdb", 5000);
+    write_file(prog + L"\\index\\C.changes", 70);
+    write_file(prog + L"\\index\\D.fdb.building", 9);
+    CHECK(copy_belongings(prog, to, nullptr, trouble) && trouble.empty());
+    CHECK(content(to + L"\\index\\C.fdb") == std::string(5000, 'x') && content(to + L"\\index\\C.changes").size() == 70);
+    CHECK(content(to + L"\\index\\D.fdb.building") == "none" && content(prog + L"\\index\\C.fdb").size() == 5000);
+    wchar_t model[600] = L"";
+    GetPrivateProfileStringW(L"model", L"folder", L"", model, 600, (to + L"\\file-db.ini").c_str());
+    CHECK(same_text(model, prog + L"\\model"));
+    CHECK(!copy_belongings(prog, to, nullptr, trouble));                           // settings that are there are never replaced
+    CHECK(close_copies(exe, 0));                                                   // none runs
 }
 
 static void test_win_e() {
@@ -1324,6 +1381,7 @@ int wmain(int argc, wchar_t **argv) {
     test_win_e();
     test_opening();
     test_switch(base);
+    test_setup(base);
     test_fileops(base);
     test_arrange(base);
     test_json();

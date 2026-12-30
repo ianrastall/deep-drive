@@ -1,5 +1,5 @@
 #include "showfile.h"
-#include "explorer.h"
+#include "setup.h"
 #include "helper.h"
 #include "jobs.h"
 #include "opening.h"
@@ -255,7 +255,7 @@ static void wait_for_selection(const Job &job) {
 static DWORD WINAPI wait_thread(void *arg) {
     const std::unique_ptr<Job> job(static_cast<Job *>(arg));
     // Only then do other programs' requests come here.
-    if (ExplorerSwitch(this_program()).is_on() && SUCCEEDED(OleInitialize(nullptr))) {
+    if (explorer_switch().is_on() && SUCCEEDED(OleInitialize(nullptr))) {
         wait_for_selection(*job);
         OleUninitialize();
     }

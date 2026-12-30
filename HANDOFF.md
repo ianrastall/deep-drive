@@ -1,0 +1,14 @@
+# Deep Drive · Oberon project 1
+
+Imported the history of main from `D:\file-db` at 2c02b3f with eight locally edited files, which became release 0.10.1. History and version were moved up to that release, 16d0bb3, on 29 December 2026. Apart from the compiler settings, the README and these notes, the source is the same as that release. Development continues here. The original folder keeps the earlier portable copy, its backups and the downloaded model.
+
+Use `pwsh -File ..\build.ps1 deep-drive Release`. The CMake presets use Clang in MSYS2 UCRT64, C17 for the core and theme, C++23 for the Win32 shell, and the existing x64 assembly. Output goes under `build/windows-clang-release`. The PCRE2 development package is required.
+
+- `include/fdb.h`, `src/*.c` and `src/asm_x64.S` provide the engine and CLI. The desktop code is under `src/app`. `dupes` supplies duplicate detection.
+- Debug and Release passed test_fdb, dupes_blake3, dupes_scan and dupes_engine. The real Recycle Bin test and interactive shell integration are outside routine checks.
+- `src/app/setup.cpp` decides where files go: with `file-db.ini` or `portable.txt` beside the program everything stays there, otherwise it goes to `%LOCALAPPDATA%\Deep Drive`. CMake puts `portable.txt` beside every build, so a development build never touches the installed copy's data.
+- `pwsh -File installer\build.ps1` builds, tests, and makes `DeepDriveSetup.exe` and the portable zip. `-Trial` makes an installer with a separate name, AppId and AppUserModelID. Trials share the data folder unless LOCALAPPDATA points elsewhere, so set it, and use a program built with FDB_TEST_HOOKS and the variables FDB_TEST_QUIET and FDB_TEST_REG.
+- The installer runs `file-db.exe --setup-close` before an update, `--setup-done` after it, and `--setup-remove` before removal. The last gives folders and Win+E back to File Explorer; if that fails, nothing is removed. The installer itself never changes what opens folders. The first start of an installed copy offers to take over from an older one.
+- Tested on 29 December 2026 with a trial installer in a scratch profile: clean install, start without developer tools on PATH, takeover from a portable copy (Yes and No), refusal while busy, takeover when only a background process of an updated copy runs, update while open, removal while open, reinstall over kept settings. Not tested: the wizard's appearance, a second Windows account, a computer without developer tools.
+- The everyday copy was switched to the installed one on 30 December 2026. `D:\file-db` still holds the language model, which the installed copy uses, so keep that folder. Settings from before the switch are in its `backup-0.10.1`.
+- Move remaining presentation state out of window handlers into testable view models as features are revised. The language upgrade alone does not establish full MVVM compliance.

@@ -2,6 +2,7 @@
 #include "explorer.h"
 #include "gui_theme.h"
 #include "paths.h"
+#include "setup.h"
 #include "placement.h"
 #include "showfile.h"
 #include "winkey.h"
@@ -35,23 +36,34 @@ std::wstring get_text(HWND h) {
 static bool checked(HWND h) { return SendMessageW(h, BM_GETCHECK, 0, 0) == BST_CHECKED; }
 static void set_checked(HWND h, bool on) { SendMessageW(h, BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0); }
 
-// ---- Settings (file-db.ini beside the program) -----------------------------
+// ---- Settings (file-db.ini; see setup.h for where) --------------------------
 
 static const wchar_t *const k_pane_section[2] = {L"left_pane", L"right_pane"};
 
-static void init_paths() {
-    std::wstring exe(32768, L'\0');
-    exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
-    exe.resize(exe.rfind(L'\\') + 1);
-    app.ini_path = exe + L"file-db.ini";
-    std::wstring old = exe + L"file-db.fdb";   // from before each drive had its own
+static bool init_paths() {
+    const DataPlace place = data_place();
+    app.ini_path = join_path(place.folder, L"file-db.ini");
+    if (!place.portable) {
+        // So that the taskbar knows it as the program in the Start menu
+        SetCurrentProcessExplicitAppUserModelID(L"Oberon.DeepDrive");
+        CreateDirectoryW(place.folder.c_str(), nullptr);
+        if (!first_start(place)) return false;
+    }
+    // Without a UTF-16 byte order mark Windows writes the file in the ANSI code
+    // page, which would lose folder names it cannot represent.
+    if (Handle h{CreateFileW(app.ini_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr)}) {
+        DWORD wrote;
+        WriteFile(h.get(), "\xFF\xFE", 2, &wrote, nullptr);
+    }
+    std::wstring old = join_path(place.folder, L"file-db.fdb");   // from before each drive had its own
     if (GetFileAttributesW(old.c_str()) == INVALID_FILE_ATTRIBUTES) {
         // The command line may have made one here
         wchar_t local[MAX_PATH * 2];
         DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH * 2);
         if (n > 0 && n < MAX_PATH * 2) old = std::wstring(local) + L"\\file-db\\default.fdb";
     }
-    app.catalog.init(exe + L"index", std::move(old));
+    app.catalog.init(join_path(place.folder, L"index"), std::move(old));
+    return true;
 }
 
 static int ini_int(const wchar_t *section, const wchar_t *key, int fallback) {
@@ -62,12 +74,6 @@ void ini_set(const wchar_t *section, const wchar_t *key, const std::wstring &val
 }
 
 static void save_settings() {
-    // Without a UTF-16 byte order mark Windows writes the file in the ANSI code
-    // page, which would lose folder names it cannot represent.
-    if (Handle h{CreateFileW(app.ini_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr)}) {
-        DWORD wrote;
-        WriteFile(h.get(), "\xFF\xFE", 2, &wrote, nullptr);
-    }
     auto set = [](const wchar_t *key, int v) { ini_set(L"window", key, std::to_wstring(v)); };
     set(L"dark", theme_is_dark());
     set(L"tree", app.show_tree);
@@ -293,7 +299,7 @@ static void show_indexing(bool on) {
 
 static void start_indexing(const std::vector<std::wstring> &targets) {
     if (!app.catalog.may_write()) {
-        set_status(L"The index folder beside Deep Drive cannot be written to. If another Deep Drive window is open, index from there.");
+        set_status(L"The search index cannot be written to. If another Deep Drive window is open, index from there.");
         return;
     }
     std::vector<IndexJob> jobs;
@@ -1193,7 +1199,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     int argc = 0, helper_exit = 0;
     OpenRequest open;
     if (LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
-        bool helper = run_index_helper(argc, argv, helper_exit);
+        bool helper = run_index_helper(argc, argv, helper_exit) || run_setup_command(argc, argv, helper_exit);
         LocalFree(argv);
         if (helper) return helper_exit;
     }
@@ -1211,12 +1217,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     if (hand_over(open)) return 0;
     // An empty card reader should be an error code, not a message box.
     SetErrorMode(SEM_FAILCRITICALERRORS);
-    init_paths();
     (void)OleInitialize(nullptr);
 
     INITCOMMONCONTROLSEX icc = {sizeof(icc), ICC_WIN95_CLASSES | ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES |
                                 ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);
+#ifdef FDB_TEST_HOOKS
+    if (GetEnvironmentVariableW(L"FDB_TEST_QUIET", nullptr, 0)) SetWindowsHookExW(WH_CBT, keep_questions_away, nullptr, GetCurrentThreadId());
+#endif
+    if (!init_paths()) return 0;
     theme_set_dark(ini_int(L"window", L"dark", 1) != 0);
 
     WNDCLASSEXW wc = {};
@@ -1254,7 +1263,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     if (GetEnvironmentVariableW(L"FDB_TEST_QUIET", nullptr, 0)) {
         SetWindowPos(hwnd, nullptr, -30000, 100, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         show = SW_SHOWNOACTIVATE;
-        SetWindowsHookExW(WH_CBT, keep_questions_away, nullptr, GetCurrentThreadId());
     }
 #endif
     ShowWindow(hwnd, show);

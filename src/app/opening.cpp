@@ -73,15 +73,6 @@ OpenRequest read_open_args(int argc, wchar_t *const *argv) {
 
 // ---- From one copy to the other --------------------------------------------
 
-static std::wstring program_of(DWORD pid) {
-    Handle p(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
-    std::wstring s(32768, L'\0');
-    DWORD n = static_cast<DWORD>(s.size());
-    if (!p || !QueryFullProcessImageNameW(p.get(), 0, s.data(), &n)) return {};
-    s.resize(n);
-    return s;
-}
-
 static HWND open_window(DWORD &pid) {
     struct Find { std::wstring program; HWND found; DWORD pid; } f = {program_of(GetCurrentProcessId()), nullptr, 0};
     // Windows come topmost first, so this is the one used last.

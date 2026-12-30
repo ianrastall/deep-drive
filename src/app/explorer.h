@@ -12,6 +12,8 @@ public:
     bool is_on() const;                        // folders open with this program
     bool turn_on(const std::wstring &undo_file);   // also writes a .reg file that undoes it
     bool turn_off();
+    std::wstring owner() const;                // the program that was turned on, or empty
+    void let_go();                             // without the notes: just no longer this program
 private:
     struct Entry { std::wstring key, name, value; };
     std::vector<Entry> entries() const;

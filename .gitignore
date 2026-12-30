@@ -1,6 +1,9 @@
 # Build output
 /build/
 /file-db.exe
+/portable.txt
+/DeepDriveSetup.exe
+/deep-drive-*.zip
 
 # Written by Deep Drive while it runs: settings, and an index of every file name on the computer
 /file-db.ini

@@ -19,4 +19,5 @@ private:
 };
 
 std::wstring this_program();
+std::wstring program_of(DWORD pid);            // empty if it cannot be told
 std::wstring quoted_arg(const std::wstring &arg);      // with a space before it

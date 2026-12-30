@@ -1,18 +1,24 @@
 cmake_minimum_required(VERSION 3.20)
-project(file_db VERSION 0.10.1 LANGUAGES C CXX ASM)
+project(file_db VERSION 0.11.0 LANGUAGES C CXX ASM)
 
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 option(FDB_STATIC_PCRE2 "Prefer static linking for libpcre2-8" ON)
 
 if(MSVC)
     add_compile_options("$<$<COMPILE_LANGUAGE:C>:/W4;/O2>")
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 else()
-    add_compile_options("$<$<COMPILE_LANGUAGE:C>:-Wall;-Wextra;-O3>")
-    # The library, CLI and their tests are strict C89. The window is C++20 without
-    # exceptions or RTTI; its theme code is C11.
-    set(FDB_C89_FLAGS "$<$<COMPILE_LANGUAGE:C>:-std=c89;-Wpedantic;-Wno-long-long>")
-    set(FDB_GUI_FLAGS "$<$<COMPILE_LANGUAGE:C>:-std=gnu11>"
-        "$<$<COMPILE_LANGUAGE:CXX>:-std=c++20;-Wall;-Wextra;-O2;-fno-exceptions;-fno-rtti>")
+    add_compile_options("$<$<COMPILE_LANGUAGE:C>:-Wall;-Wextra>")
+    # The library, CLI and their tests are C17. The window is C++23 without
+    # exceptions or RTTI; its theme code is C17.
+    set(FDB_C17_FLAGS "$<$<COMPILE_LANGUAGE:C>:-std=c17;-Wpedantic;-Wno-long-long>")
+    set(FDB_GUI_FLAGS "$<$<COMPILE_LANGUAGE:C>:-std=c17>"
+        "$<$<COMPILE_LANGUAGE:CXX>:-std=c++23;-Wall;-Wextra;$<$<CONFIG:Release>:-O2>;-fno-exceptions;-fno-rtti>")
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -57,7 +63,7 @@ add_library(fdb_core STATIC
     src/search.c
     src/query.c
 )
-target_compile_options(fdb_core PRIVATE ${FDB_C89_FLAGS})
+target_compile_options(fdb_core PRIVATE ${FDB_C17_FLAGS})
 if(CMAKE_C_COMPILER_ID MATCHES "Clang")
     # __try, which catches a disk that cannot deliver a page of the mapped index
     set_source_files_properties(src/index.c src/search.c src/query.c PROPERTIES
@@ -82,7 +88,7 @@ target_link_libraries(fdb_core PUBLIC "${PCRE2_LIB}")
 # CLI executable
 add_executable(fdb src/main.c)
 target_compile_definitions(fdb PRIVATE _CRT_SECURE_NO_WARNINGS)
-target_compile_options(fdb PRIVATE ${FDB_C89_FLAGS})
+target_compile_options(fdb PRIVATE ${FDB_C17_FLAGS})
 target_link_libraries(fdb PRIVATE fdb_core)
 
 enable_testing()
@@ -119,6 +125,7 @@ if(WIN32)
         src/app/opening.cpp
         src/app/overlay.cpp
         src/app/paths.cpp
+        src/app/setup.cpp
         src/app/space.cpp
         src/app/suggest.cpp
         src/app/text.cpp
@@ -159,6 +166,8 @@ if(WIN32)
         target_compile_definitions(file-db PRIVATE FDB_TEST_HOOKS)
         target_compile_definitions(app_core PRIVATE FDB_TEST_HOOKS)
     endif()
+    # So that a copy made here never touches what belongs to the installed one
+    configure_file(installer/portable.txt "${FDB_APP_DIR}/portable.txt" COPYONLY)
     set_target_properties(file-db PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${FDB_APP_DIR}")
 
     add_executable(test_app tests/test_app.cpp)
@@ -176,14 +185,14 @@ endif()
 add_executable(test_fdb tests/test_fdb.c)
 target_include_directories(test_fdb PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(test_fdb PRIVATE _CRT_SECURE_NO_WARNINGS)
-target_compile_options(test_fdb PRIVATE ${FDB_C89_FLAGS})
+target_compile_options(test_fdb PRIVATE ${FDB_C17_FLAGS})
 target_link_libraries(test_fdb PRIVATE fdb_core)
 
 # Uses thousands of damaged indexes
 add_executable(test_damage tests/test_damage.c)
 target_include_directories(test_damage PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(test_damage PRIVATE _CRT_SECURE_NO_WARNINGS)
-target_compile_options(test_damage PRIVATE ${FDB_C89_FLAGS})
+target_compile_options(test_damage PRIVATE ${FDB_C17_FLAGS})
 target_link_libraries(test_damage PRIVATE fdb_core)
 
 add_test(NAME test_fdb COMMAND test_fdb)

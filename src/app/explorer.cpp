@@ -154,6 +154,31 @@ bool ExplorerSwitch::turn_on(const std::wstring &undo_file) {
     return true;
 }
 
+std::wstring ExplorerSwitch::owner() const {
+    std::wstring program;
+    Key(notes_, false).text(L"program", program);
+    return program;
+}
+
+void ExplorerSwitch::let_go() {
+    const std::vector<Entry> all = entries();
+    for (const Entry &e : all) {
+        // The other values only mean something beside a command that is ours.
+        std::wstring now;
+        const std::wstring command = e.value == L"open" ? e.key + L"\\open\\command" : e.key;
+        if (!Key(command, false).text(L"", now) || now.find(program_) == std::wstring::npos) continue;
+        if (e.name.empty() && e.value != L"open") continue;                    // last
+        Key(e.key, true).remove(e.name);
+    }
+    for (const Entry &e : all) {
+        std::wstring now;
+        if (e.name.empty() && e.value != L"open" && Key(e.key, false).text(L"", now) && same_text(now, e.value)) Key(e.key, true).remove(L"");
+    }
+    for (const Entry &e : all) {
+        for (std::wstring k = e.key; k.size() > classes_.size() && Key(k, false).empty(); k = above(k)) RegDeleteKeyW(HKEY_CURRENT_USER, k.c_str());
+    }
+}
+
 bool ExplorerSwitch::turn_off() {
     std::wstring keys, program;
     {

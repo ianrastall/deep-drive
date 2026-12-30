@@ -1,7 +1,7 @@
 // Menus, and everything a menu, toolbar button or shortcut can do.
 #include "app.h"
 #include "drops.h"
-#include "explorer.h"
+#include "setup.h"
 #include "winkey.h"
 #include "gui_theme.h"
 #include "paths.h"
@@ -442,7 +442,7 @@ static bool command_ticked(int id) {
         case IDM_SHOW_TREE: return app.show_tree;
         case IDM_SHOW_DRIVES: return app.show_drives;
         case IDM_DARK: return theme_is_dark();
-        case IDM_STAND_IN: return ExplorerSwitch(this_program()).is_on();
+        case IDM_STAND_IN: return explorer_switch().is_on();
         case IDM_WIN_E: return win_e_is_on();
         default: return false;
     }
@@ -797,15 +797,15 @@ static void switch_win_e() {
 }
 
 static void stand_in() {
-    ExplorerSwitch sw(this_program());
-    const std::wstring undo = parent_path(this_program()) + L"\\Back to File Explorer.reg";
+    ExplorerSwitch sw = explorer_switch();
+    const std::wstring undo = undo_file();
     const bool on = sw.is_on();
     if (MessageBoxW(app.hwnd, on
             ? L"Go back to File Explorer?\n\nFolders opened from other programs, and Win+E, will open in File Explorer again, as before."
-            : L"Use Deep Drive instead of File Explorer?\n\nFolders and drives opened from other programs or the desktop "
+            : (L"Use Deep Drive instead of File Explorer?\n\nFolders and drives opened from other programs or the desktop "
               L"will open in Deep Drive. The taskbar and the desktop stay as they are.\n\n"
               L"Only your own Windows settings change. Choose this command again to go back. Should Deep Drive ever be missing, "
-              L"open the file \"Back to File Explorer.reg\" in its folder instead.",
+              L"open this file instead:\n" + undo).c_str(),
             L"Deep Drive", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
     const bool ok = on ? sw.turn_off() : sw.turn_on(undo);
     if (on && ok) {

@@ -24,5 +24,7 @@ private:
 bool win_e_is_on();
 bool win_e_turn_on();
 void win_e_turn_off();
+std::wstring win_e_owner();                    // the program that is started for it, or empty
+bool win_e_close(const std::wstring &program); // asks its background process to end; false if there is none
 void win_e_check();                            // start it again should it have ended
 bool run_win_e_helper(int argc, wchar_t **argv);
