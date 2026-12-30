@@ -73,7 +73,7 @@ uint64_t start_op(FileOp op) {
     const wchar_t *doing = op.kind == OpKind::COPY ? L"Copying " : op.kind == OpKind::MOVE ? L"Moving "
         : op.kind == OpKind::RECYCLE || op.kind == OpKind::DELETE_FOREVER ? L"Deleting "
         : op.kind == OpKind::RENAME ? L"Renaming " : op.kind == OpKind::UNDO ? L"Undoing " : nullptr;
-    set_status(doing ? doing + items(n) + L"..." : std::wstring(L"Making a new folder..."));
+    set_status(op.kind == OpKind::EMPTY_BIN ? std::wstring(L"Emptying the Recycle Bin...") : doing ? doing + items(n) + L"..." : std::wstring(L"Making a new folder..."));
     app.running.insert(id);
     start_file_op(app.hwnd, app.hwnd, WM_APP_FILE_OP, std::move(op));
     return id;
@@ -160,15 +160,18 @@ void on_file_op(LPARAM lp) {
     app.running.erase(r->id);
     drop_on_op_done(r->id, !r->stopped && r->message.empty());
     const size_t n = r->changes.size();
-    static const wchar_t *const done[] = {L"Copied ", L"Moved ", L"Moved to the Recycle Bin: ", L"Deleted ", L"Renamed ", L"Made ", L"Undid "};
+    static const wchar_t *const done[] = {L"Copied ", L"Moved ", L"Moved to the Recycle Bin: ", L"Deleted ", L"Renamed ", L"Made ", L"Undid ", L""};
     std::wstring text = done[static_cast<int>(r->kind)] + items(r->kind == OpKind::DELETE_FOREVER || r->kind == OpKind::UNDO ? r->asked : n);
     if (r->kind == OpKind::RECYCLE && n < r->asked && !r->stopped) text = L"Deleted " + items(r->asked);
+    if (r->kind == OpKind::EMPTY_BIN) text = L"Emptied the Recycle Bin: " + items(r->items) + L", " + size_text(r->bytes) + L".";
     if (!r->message.empty()) text = L"Not done: " + r->message;
     else if (r->stopped) text = r->kind == OpKind::DELETE_FOREVER || n == 0 ? std::wstring(L"Stopped.") : text + L", then stopped.";
     if (r->replaced) text += L"  " + items(r->replaced) + L" replaced; replacing cannot be undone.";
     set_status(text);
 
     if (r->kind != OpKind::UNDO) app_remember_undo(r->changes);
+    forget_recycled(app.undo, r->emptied);
+    drives_refresh();
     dupes_on_changes(r->changes);
 
     for (Pane &p : app.panes) {
@@ -288,6 +291,7 @@ HMENU make_menu_bar() {
     add(m, IDM_RENAME, L"Rena&me\tF2");
     add(m, IDM_DELETE, L"&Delete\tDel");
     add(m, IDM_DELETE_FOREVER, L"Delete &Permanently...\tShift+Del");
+    add(m, IDM_EMPTY_BIN, L"Empt&y Recycle Bin...");
     line(m);
     add(m, IDM_PROPERTIES, L"P&roperties\tAlt+Enter");
     line(m);
@@ -322,6 +326,7 @@ HMENU make_menu_bar() {
     add(m, IDM_SHOW_TOOLBAR, L"&Toolbar");
     add(m, IDM_SHOW_STATUS, L"Status &Bar");
     add(m, IDM_SHOW_TREE, L"&Folder Tree");
+    add(m, IDM_SHOW_DRIVES, L"Dri&ves and Recycle Bin");
     add(m, IDM_DARK, L"Dar&k Mode");
     line(m);
     add(m, IDM_REFRESH, L"&Refresh\tF5");
@@ -372,6 +377,7 @@ bool command_enabled(int id) {
         case IDM_PASTE: return is_folder_view(p) && IsClipboardFormatAvailable(CF_HDROP);
         case IDM_NEW_FOLDER: return is_folder_view(p);
         case IDM_UNDO: return !app.undo.empty();
+        case IDM_EMPTY_BIN: return bin_has_items() && app.running.empty();
         case IDM_BACK: return !p.dupe && (p.searching || !p.back.empty());
         case IDM_FORWARD: return !p.forward.empty();
         case IDM_UP: return !p.dupe && !p.target.empty();
@@ -399,6 +405,7 @@ static bool command_ticked(int id) {
         case IDM_SHOW_TOOLBAR: return app.show_toolbar;
         case IDM_SHOW_STATUS: return app.show_status;
         case IDM_SHOW_TREE: return app.show_tree;
+        case IDM_SHOW_DRIVES: return app.show_drives;
         case IDM_DARK: return theme_is_dark();
         case IDM_STAND_IN: return ExplorerSwitch(this_program()).is_on();
         case IDM_WIN_E: return win_e_is_on();
@@ -856,6 +863,7 @@ void run_command(int id, bool from_toolbar) {
         case IDM_RENAME: pane_rename(p); break;
         case IDM_DELETE: remove(p, false); break;
         case IDM_DELETE_FOREVER: remove(p, true); break;
+        case IDM_EMPTY_BIN: bin_empty(); break;
         case IDM_PROPERTIES: {
             std::vector<std::wstring> paths;
             for (const Chosen &x : chosen(p, 2000)) paths.push_back(x.path);
@@ -885,8 +893,9 @@ void run_command(int id, bool from_toolbar) {
         case IDM_RESET_COLUMNS: pane_reset_columns(p); break;
         case IDM_ASCENDING:
         case IDM_DESCENDING: pane_sort(p, {p.rows ? p.rows->order.column : p.order.column, id == IDM_DESCENDING}); break;
-        case IDM_SHOW_TOOLBAR: show_bar(true, !app.show_toolbar); break;
-        case IDM_SHOW_STATUS: show_bar(false, !app.show_status); break;
+        case IDM_SHOW_TOOLBAR: app.show_toolbar = !app.show_toolbar; layout_window(); break;
+        case IDM_SHOW_STATUS: app.show_status = !app.show_status; layout_window(); break;
+        case IDM_SHOW_DRIVES: app.show_drives = !app.show_drives; layout_window(); break;
         case IDM_SHOW_TREE: flip(app.chk_tree, IDC_CHK_TREE); break;
         case IDM_DARK: flip(app.chk_dark, IDC_CHK_DARK); break;
         case IDM_REFRESH: PostMessageW(app.hwnd, WM_KEYDOWN, VK_F5, 0); break;

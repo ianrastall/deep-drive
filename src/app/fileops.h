@@ -3,7 +3,7 @@
 #pragma once
 #include "base.h"
 
-enum class OpKind { COPY, MOVE, RECYCLE, DELETE_FOREVER, RENAME, NEW_FOLDER, UNDO };
+enum class OpKind { COPY, MOVE, RECYCLE, DELETE_FOREVER, RENAME, NEW_FOLDER, UNDO, EMPTY_BIN };
 
 // One thing that happened to one item, so that it can be undone.
 struct Change {
@@ -13,7 +13,8 @@ struct Change {
 
 struct FileOp {
     OpKind kind = OpKind::COPY;
-    std::vector<std::wstring> sources;
+    std::vector<std::wstring> sources;         // EMPTY_BIN: drives
+    uint64_t items = 0, bytes = 0;             // EMPTY_BIN: what was in it
     std::wstring folder;                       // where to
     std::wstring name;                         // RENAME, NEW_FOLDER
     std::vector<Change> undo;                  // UNDO
@@ -31,12 +32,17 @@ struct OpResult {
     std::wstring made;                         // path of the renamed or new item
     std::vector<Change> changes;
     size_t replaced = 0;                       // cannot be undone
+    std::vector<std::wstring> emptied;         // drives whose Recycle Bin was
+    uint64_t items = 0, bytes = 0;
 };
 
 // Runs on its own thread and posts `msg` with an OpResult. `near_window` places the windows.
 // `quiet` answers every question with yes; for tests only.
 void start_file_op(HWND near_window, HWND notify, UINT msg, FileOp op, bool quiet = false);
 OpResult do_file_op(HWND owner, const FileOp &op, bool quiet);
+
+// Once the Recycle Bins of these drives are empty, their files cannot come back.
+void forget_recycled(std::vector<std::vector<Change>> &undo, const std::vector<std::wstring> &emptied);
 
 // Keep only what an undo should touch: a new folder covers everything inside it.
 std::vector<Change> outermost(std::vector<Change> changes);

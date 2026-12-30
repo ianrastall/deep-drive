@@ -106,7 +106,7 @@ ListingPtr make_folder_listing(std::shared_ptr<const FolderData> data, Order ord
 
 struct DriveInfo {
     std::wstring root, label, type, free_text, file_system;
-    uint64_t     total = FDB_SIZE_UNKNOWN;
+    uint64_t     total = FDB_SIZE_UNKNOWN, avail = FDB_SIZE_UNKNOWN;
 };
 std::vector<DriveInfo> read_drives();
 ListingPtr make_drive_listing(std::vector<DriveInfo> drives, Order order);

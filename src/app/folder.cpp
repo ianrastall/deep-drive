@@ -311,6 +311,7 @@ std::vector<DriveInfo> read_drives() {
         ULARGE_INTEGER avail, total;
         if (ready && GetDiskFreeSpaceExW(d.root.c_str(), &avail, &total, nullptr)) {
             d.total = total.QuadPart;
+            d.avail = avail.QuadPart;
             d.free_text = size_text(avail.QuadPart) + L" free";
         } else {
             d.free_text = L"Not ready";

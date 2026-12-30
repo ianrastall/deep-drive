@@ -99,11 +99,11 @@ void create_bars() {
                                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PROGRESS)), inst, nullptr);
 }
 
-void place_bars(int width, int height) {
+void place_bars(int width, int height, int toolbar_width) {
     ShowWindow(app.toolbar, app.show_toolbar ? SW_SHOW : SW_HIDE);
     ShowWindow(app.status, app.show_status ? SW_SHOW : SW_HIDE);
-    size_buttons(width - scale(12));
-    MoveWindow(app.toolbar, scale(6), scale(3), width - scale(12), scale(34), TRUE);
+    size_buttons(toolbar_width - scale(12));
+    MoveWindow(app.toolbar, scale(6), scale(3), toolbar_width - scale(12), scale(34), TRUE);
     const int h = scale(24);
     MoveWindow(app.status, 0, height - h, width, h, TRUE);
     const int free_w = scale(200), selected_w = scale(230);

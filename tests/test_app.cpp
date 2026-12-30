@@ -14,6 +14,7 @@
 #include "../src/app/overlay.h"
 #include "../src/app/paths.h"
 #include "../src/app/placement.h"
+#include "../src/app/space.h"
 #include "../src/app/text.h"
 #include "../src/app/watch.h"
 #include "../src/app/winkey.h"
@@ -577,6 +578,71 @@ static void test_duplicates(const std::wstring &base) {
     CHECK(do_file_op(nullptr, back, true).message.empty() && exists(sub2 + L"\\z.txt"));
 }
 
+static void test_space(const std::wstring &base) {
+    const uint64_t gb = 1ull << 30;
+    CHECK(nearly_full(9 * gb, 100 * gb) && !nearly_full(10 * gb, 100 * gb) && nearly_full(0, 10));
+    CHECK(!nearly_full(FDB_SIZE_UNKNOWN, FDB_SIZE_UNKNOWN) && !nearly_full(0, 0));
+    CHECK(room_text(23 * gb, 100 * gb) == size_text(23 * gb) + L" free of " + size_text(100 * gb));
+    CHECK(room_text(0, FDB_SIZE_UNKNOWN) == L"Not ready");
+    CHECK(bin_text(0, 0) == L"No items" && bin_text(1, 0) == L"1 item, " + size_text(0) && bin_text(1300, gb) == L"1,300 items, " + size_text(gb));
+
+    // What the disk says, and no drive at all
+    const std::vector<DriveSpace> real = read_space({base.substr(0, 3), L"?:\\"}, false);
+    CHECK(real.size() == 2 && real[0].total != FDB_SIZE_UNKNOWN && real[0].avail <= real[0].total && !real[0].bin_read);
+    CHECK(real.size() == 2 && real[1].total == FDB_SIZE_UNKNOWN);
+    const std::vector<DriveSpace> bins = read_space({base.substr(0, 3)}, true);
+    CHECK(bins.size() == 1 && bins[0].bin_read);
+    for (const DriveInfo &d : read_drives()) {
+        CHECK((d.total == FDB_SIZE_UNKNOWN) == (d.avail == FDB_SIZE_UNKNOWN));
+        CHECK(!drive_name(d).empty() && drive_name(d).find(d.root.substr(0, 2)) == std::wstring::npos);
+    }
+
+    // The question names what will be lost, and there is none about an empty bin.
+    auto bin = [](const wchar_t *root, uint64_t items, uint64_t bytes) {
+        DriveSpace s;
+        s.root = root;
+        s.bin_read = true;
+        s.bin_items = items;
+        s.bin_bytes = bytes;
+        return s;
+    };
+    CHECK(empty_question({}).empty() && empty_question({bin(L"C:\\", 0, 0)}).empty() && empty_question({DriveSpace()}).empty());
+    std::wstring q = empty_question({bin(L"C:\\", 2, gb), bin(L"D:\\", 0, 0), bin(L"F:\\", 1000, 2 * gb)});
+    CHECK(q.find(L"All 1,002 items") != std::wstring::npos && q.find(size_text(3 * gb)) != std::wstring::npos);
+    CHECK(q.find(L"C:  2 items") != std::wstring::npos && q.find(L"F:  1,000 items") != std::wstring::npos && q.find(L"D:") == std::wstring::npos);
+    CHECK(q.find(L"cannot be undone") != std::wstring::npos);
+    q = empty_question({bin(L"D:\\", 1, 5)});
+    CHECK(q.find(L"Recycle Bin of D:?") != std::wstring::npos && q.find(L"The item in it") != std::wstring::npos);
+
+    // All tiles always fit into what is given, and none is too narrow.
+    const TileRule rule = {5, 150, 200, 330, 41};
+    for (int n = 1; n <= 27; ++n) for (int w = 100; w < 2600; w += 37) for (int h : {40, 41, 100, 136, 1000}) {
+        const TileGrid g = fit_tiles(n, w, h, rule);
+        if (g.cols == 0) {
+            const int rows = std::min((h + 5) / 46, n);
+            CHECK(rows == 0 || (w - ((n + rows - 1) / rows - 1) * 5) / ((n + rows - 1) / rows) < 150);
+            continue;
+        }
+        CHECK(g.cols * g.rows >= n && g.w >= 150 && g.w <= 330 && g.cols * (g.w + 5) - 5 <= w && g.rows * 46 - 5 <= h);
+    }
+    TileGrid g = fit_tiles(6, 956, 136, rule);
+    CHECK(g.cols == 3 && g.rows == 2 && g.w == 315);
+    g = fit_tiles(6, 436, 136, rule);
+    CHECK(g.cols == 2 && g.rows == 3);
+    CHECK(fit_tiles(0, 1000, 1000, rule).cols == 0);
+
+    // After emptying, only what is still there can be undone.
+    std::vector<std::vector<Change>> undo = {
+        {{Change::RECYCLED, L"D:\\a", L"D:\\$Recycle.Bin\\S\\$R1"}},
+        {{Change::RECYCLED, L"D:\\b", L"D:\\$Recycle.Bin\\S\\$R2"}, {Change::RECYCLED, L"C:\\c", L"C:\\$Recycle.Bin\\S\\$R3"}},
+        {{Change::MOVED, L"D:\\x", L"D:\\y"}}
+    };
+    forget_recycled(undo, {});
+    CHECK(undo.size() == 3);
+    forget_recycled(undo, {L"d:\\"});
+    CHECK(undo.size() == 2 && undo[0].size() == 1 && undo[0][0].from == L"C:\\c" && undo[1][0].type == Change::MOVED);
+}
+
 static void test_columns() {
     CHECK(columns_from_text(L"").size() == 4 && columns_from_text(L"size:50,type").size() == 4);
     auto c = columns_from_text(L"size:50,bogus:9,name:300,name:20,taken:99999,,x");
@@ -1027,6 +1093,7 @@ int wmain(int argc, wchar_t **argv) {
     test_following(base, true, 1, 12);
     test_following(base, false, 2, 8);
     test_columns();
+    test_space(base);
     test_placement();
     test_win_e();
     test_opening();

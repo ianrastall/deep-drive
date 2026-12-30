@@ -108,6 +108,32 @@ std::vector<Change> outermost(std::vector<Change> c) {
     return c;
 }
 
+void forget_recycled(std::vector<std::vector<Change>> &undo, const std::vector<std::wstring> &emptied) {
+    for (std::vector<Change> &one : undo) {
+        std::erase_if(one, [&](const Change &c) {
+            return c.type == Change::RECYCLED && std::any_of(emptied.begin(), emptied.end(), [&](const std::wstring &root) {
+                return same_text(std::wstring_view(c.to).substr(0, root.size()), root);
+            });
+        });
+    }
+    std::erase_if(undo, [](const std::vector<Change> &one) { return one.empty(); });
+}
+
+static HRESULT empty_bin([[maybe_unused]] HWND owner, const std::wstring &root) {
+#ifdef FDB_TEST_HOOKS
+    // A test window sees the real Recycle Bin, and empties only what the test names.
+    wchar_t may[8] = L"";
+    if (GetEnvironmentVariableW(L"FDB_TEST_QUIET", nullptr, 0) &&
+        (!GetEnvironmentVariableW(L"FDB_TEST_BIN", may, 8) || root != may)) return S_OK;
+#endif
+    // Asked before. Windows shows its progress if it takes long.
+    const HRESULT hr = SHEmptyRecycleBinW(owner, root.c_str(), SHERB_NOCONFIRMATION | SHERB_NOSOUND);
+    // It also fails if another program was faster.
+    SHQUERYRBINFO left = {};
+    left.cbSize = sizeof(left);
+    return FAILED(hr) && SUCCEEDED(SHQueryRecycleBinW(root.c_str(), &left)) && left.i64NumItems == 0 ? S_OK : hr;
+}
+
 static HRESULT item_for(const std::wstring &path, ComPtr<IShellItem> &out) {
     return SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(out.ReleaseAndGetAddressOf()));
 }
@@ -167,6 +193,17 @@ OpResult do_file_op(HWND owner, const FileOp &rq, bool quiet) {
     if (quiet) flags |= FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
 
     if (r.asked == 0) return r;
+    if (rq.kind == OpKind::EMPTY_BIN) {
+        for (const std::wstring &root : rq.sources) {
+            const HRESULT e = empty_bin(owner, root);
+            if (SUCCEEDED(e)) r.emptied.push_back(root);
+            else r.message += (r.message.empty() ? L"The Recycle Bin of " : L", ") + root.substr(0, 2);
+        }
+        if (!r.message.empty()) r.message += L" could not be emptied completely. A file in it may be in use.";
+        r.items = rq.items;
+        r.bytes = rq.bytes;
+        return r;
+    }
     HRESULT hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(op.GetAddressOf()));
     if (SUCCEEDED(hr)) hr = op->SetOperationFlags(flags);
     if (SUCCEEDED(hr) && owner) hr = op->SetOwnerWindow(owner);

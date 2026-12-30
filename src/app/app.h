@@ -20,6 +20,7 @@ enum {
     IDC_SEARCH_EDIT = 106, IDC_BTN_CLEAR, IDC_CHK_NOCASE, IDC_CHK_NAMEONLY, IDC_CHK_INFOLDER,
     IDC_TYPE_COMBO, IDC_TREE, IDC_SIZE_COMBO, IDC_PROGRESS, IDC_CHK_TREE, IDC_CHK_DARK, IDC_STATUS, IDC_TOOLBAR,
     IDC_DATE_COMBO = 119,
+    IDC_DRIVEBAR = 150,
 
     // Each pane owns PANE_ID_STRIDE control IDs, laid out as below
     IDC_PANE_BASE = 120, PANE_ID_STRIDE = 10,
@@ -31,7 +32,7 @@ enum {
     IDT_SELECTION = 230,
     IDT_OUTDATED = 240,  // + pane
     IDT_MENU = 250,
-    IDT_WARM, IDT_OPEN, IDT_DUPES
+    IDT_WARM, IDT_OPEN, IDT_DUPES, IDT_SPACE, IDT_BIN
 };
 
 // Menu and toolbar commands
@@ -43,7 +44,7 @@ enum {
     IDM_UP, IDM_OTHER_PANE, IDM_FIND, IDM_ADDRESS, IDM_INDEX_DRIVE, IDM_INDEX_FOLDER, IDM_STOP_INDEX, IDM_KEYS,
     IDM_ABOUT, IDM_ASCENDING, IDM_DESCENDING, IDM_STOP, IDM_OPEN_TAB, IDM_NEW_TAB, IDM_CLOSE_TAB, IDM_REOPEN_TAB,
     IDM_NEXT_TAB, IDM_LAST_TAB, IDM_NEW_WINDOW, IDM_STAND_IN, IDM_WIN_E,
-    IDM_DUPES, IDM_DUPES_INSIDE, IDM_KEEP_NEWEST, IDM_KEEP_OLDEST,
+    IDM_DUPES, IDM_DUPES_INSIDE, IDM_KEEP_NEWEST, IDM_KEEP_OLDEST, IDM_EMPTY_BIN, IDM_SHOW_DRIVES,
     IDM_PLACE = 1100,            // + place
     IDM_SORT = 1200,             // + column
     IDM_COLUMN = 1300,           // + column
@@ -69,7 +70,9 @@ enum {
     WM_APP_DRIVE_UPDATE,     // DriveUpdate
     WM_APP_MENU,             // MenuEvent
     WM_APP_OPEN,             // OpenRequest
-    WM_APP_DUPES             // DupeNews
+    WM_APP_DUPES,            // DupeNews
+    WM_APP_SPACE,            // SpaceNews
+    WM_APP_BIN               // from Windows: something in the Recycle Bin changed
 };
 
 // What the search row says. Each pane remembers its own.
@@ -208,7 +211,7 @@ struct App {
     HWND hwnd = nullptr;
     HWND lbl_drive, cmb_drive, btn_index_drive, btn_index_dir, btn_stop, chk_tree, chk_dark;
     HWND lbl_search, edt_search, btn_clear, lbl_type, cmb_type, lbl_size, cmb_size, lbl_date, cmb_date;
-    HWND chk_nocase, chk_nameonly, chk_infolder, tree, status, toolbar, progress;
+    HWND chk_nocase, chk_nameonly, chk_infolder, tree, status, toolbar, progress, drivebar = nullptr;
     HWND last_focus = nullptr;       // restored when the window is activated again
 
     Pane panes[2];
@@ -217,7 +220,7 @@ struct App {
 
     HFONT font_ui = nullptr, font_bold = nullptr;
     int   dpi = 96;
-    bool  show_tree = true, show_toolbar = true, show_status = true;
+    bool  show_tree = true, show_toolbar = true, show_status = true, show_drives = true;
     int   tree_w = 0;
     int   pane_permille = 500;       // left pane's share of the space for both panes
     int   main_top = 0, main_bottom = 0;
@@ -382,7 +385,7 @@ std::wstring tab_folder(const Pane &p, int n);
 void create_bars();
 int  toolbar_height();
 int  status_height();
-void place_bars(int width, int height);
+void place_bars(int width, int height, int toolbar_width);
 void update_bars();                            // button states, selection and free space
 LRESULT toolbar_on_notify(NMHDR *hdr);
 
@@ -390,7 +393,22 @@ LRESULT toolbar_on_notify(NMHDR *hdr);
 std::wstring ini_text(const wchar_t *section, const wchar_t *key, const wchar_t *fallback);
 void ini_set(const wchar_t *section, const wchar_t *key, const std::wstring &value);
 bool pick_folder(const wchar_t *title, std::wstring &out);
-void show_bar(bool toolbar, bool on);
+void layout_window();
+
+// drivebar.cpp
+struct DrivebarPlace { bool beside = false; int w = 0, h = 0; };
+void drivebar_create();
+void drivebar_end();
+// Beside the search row if the tiles fit into that room, otherwise in a row across.
+DrivebarPlace drivebar_measure(int beside, int beside_h, int across);
+void drives_set(const std::vector<DriveInfo> &drives);
+void drives_refresh();                         // after files were deleted, copied and so on
+void drives_on_news(LPARAM lp);
+void drives_on_timer();
+void drives_on_activate();
+void drives_on_bin_changed();
+bool bin_has_items();
+void bin_empty(const std::wstring &root = {});  // asks first. Empty = of all drives
 
 // tree.cpp
 void tree_set_drives(const std::vector<DriveInfo> &drives);

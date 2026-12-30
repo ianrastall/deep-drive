@@ -73,6 +73,7 @@ static void save_settings() {
     set(L"tree", app.show_tree);
     set(L"toolbar", app.show_toolbar);
     set(L"status_bar", app.show_status);
+    set(L"drives", app.show_drives);
     set(L"tree_width", MulDiv(app.tree_w, 96, app.dpi));
     set(L"pane_split", app.pane_permille);
     WINDOWPLACEMENT wp;
@@ -129,6 +130,7 @@ static void load_settings() {
     app.show_tree = ini_int(L"window", L"tree", 1) != 0;
     app.show_toolbar = ini_int(L"window", L"toolbar", 1) != 0;
     app.show_status = ini_int(L"window", L"status_bar", 1) != 0;
+    app.show_drives = ini_int(L"window", L"drives", 1) != 0;
     app.tree_w = scale(ini_int(L"window", L"tree_width", 230));
     app.pane_permille = ini_int(L"window", L"pane_split", 500);
     for (int i = 0; i < 2; ++i) {
@@ -257,6 +259,7 @@ static void on_drives(const std::vector<DriveInfo> &drives) {
     }
     SendMessageW(app.cmb_drive, CB_SETCURSEL, static_cast<WPARAM>(pick), 0);
     tree_set_drives(drives);
+    drives_set(drives);
 }
 
 static void on_device_change(WPARAM event, LPARAM lp) {
@@ -439,23 +442,39 @@ static void relayout() {
     const int pad = scale(10), gap = scale(8), row_h = scale(28);
     const int text_dy = scale(5), chk_h = scale(22);
 
+    // The drives go to the right of the rows, which need no more than this
+    const int rows_top = toolbar_height() ? toolbar_height() + scale(4) : pad;
+    const int rows_w = scale(944), room = cw - rows_w - scale(12) - pad, drives_top = toolbar_height() ? scale(6) : pad;
+    int full = cw, strip_h = 0;                // width of the rows, height of the drives if they are above
+    if (app.show_drives) {
+        const DrivebarPlace d = drivebar_measure(room, rows_top + 3 * row_h + gap + scale(6) - drives_top, cw - 2 * pad);
+        if (d.beside) {
+            full = cw - pad - d.w - scale(12) + pad;
+            place(app.drivebar, cw - pad - d.w, drives_top, d.w, d.h);
+        } else {
+            strip_h = d.h + scale(6);
+            place(app.drivebar, pad, rows_top, d.w, d.h);
+        }
+    }
+    ShowWindow(app.drivebar, app.show_drives ? SW_SHOW : SW_HIDE);
+
     // Row 1: indexing on the left, view options on the right
-    place_bars(cw, ch);
-    int y = toolbar_height() ? toolbar_height() + scale(4) : pad;
+    place_bars(cw, ch, full);
+    int y = rows_top + strip_h;
     int x = place(app.lbl_drive, pad, y + text_dy, scale(52), row_h - text_dy);
     x = place(app.cmb_drive, x, y + scale(1), scale(230), scale(300)) + gap;
     x = place(app.btn_index_drive, x, y, scale(155), row_h) + gap;
     x = place(app.btn_index_dir, x, y, scale(110), row_h) + gap;
     place(app.btn_stop, x, y, scale(64), row_h);
     const int dark_w = scale(92), tree_w = scale(98);
-    place(app.chk_dark, cw - pad - dark_w, y + scale(3), dark_w, chk_h);
-    place(app.chk_tree, cw - pad - dark_w - gap - tree_w, y + scale(3), tree_w, chk_h);
+    place(app.chk_dark, full - pad - dark_w, y + scale(3), dark_w, chk_h);
+    place(app.chk_tree, full - pad - dark_w - gap - tree_w, y + scale(3), tree_w, chk_h);
 
     // Row 2: regex
     y += row_h + gap;
     const int field_x = place(app.lbl_search, pad, y + text_dy, scale(52), row_h - text_dy);
     const int clear_w = scale(72);
-    x = place(app.edt_search, field_x, y, cw - field_x - pad - clear_w - gap, row_h) + gap;
+    x = place(app.edt_search, field_x, y, full - field_x - pad - clear_w - gap, row_h) + gap;
     place(app.btn_clear, x, y, clear_w, row_h);
 
     // Row 3: filters
@@ -495,10 +514,7 @@ static void relayout() {
     InvalidateRect(app.hwnd, nullptr, TRUE);
 }
 
-void show_bar(bool toolbar, bool on) {
-    (toolbar ? app.show_toolbar : app.show_status) = on;
-    relayout();
-}
+void layout_window() { relayout(); }
 
 // Which splitter is at this client position? 0 = none, otherwise number + 1.
 static int splitter_at(int x, int y) {
@@ -571,6 +587,7 @@ static void on_create(HWND hwnd) {
     app.chk_infolder    = make(L"BUTTON", L"Inside this folder", check, 0, IDC_CHK_INFOLDER);
     app.tree            = make(WC_TREEVIEWW, L"", WS_TABSTOP | TVS_HASBUTTONS | TVS_LINESATROOT |
                                TVS_SHOWSELALWAYS | TVS_FULLROWSELECT, 0, IDC_TREE);
+    drivebar_create();
     create_pane(app.panes[0], IDC_PANE_BASE, icons);
     create_pane(app.panes[1], IDC_PANE_BASE + PANE_ID_STRIDE, icons);
     create_bars();
@@ -819,6 +836,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (LOWORD(wp) == WA_INACTIVE) {
                 HWND f = GetFocus();
                 if (f && IsChild(hwnd, f)) app.last_focus = f;
+            } else {
+                drives_on_activate();
             }
             break;
         case WM_SETFOCUS:
@@ -893,6 +912,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else if (wp == IDT_MENU) menu_on_timer();
             else if (wp == IDT_OPEN) open_when_free();
             else if (wp == IDT_DUPES) dupes_on_timer();
+            else if (wp == IDT_SPACE) drives_on_timer();
+            else if (wp == IDT_BIN) { KillTimer(hwnd, IDT_BIN); drives_refresh(); }
             else if (wp == IDT_WARM) { KillTimer(hwnd, IDT_WARM); app.menu.warm(); run_in_background(win_e_check); }
             else if (wp == IDT_SELECTION) { KillTimer(hwnd, IDT_SELECTION); update_bars(); }
             else if (wp == IDT_BUSY || wp == IDT_BUSY + 1) pane_on_timer(app.panes[wp - IDT_BUSY], IDT_BUSY);
@@ -949,6 +970,15 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_APP_STATUS:         set_status(*take_result<std::wstring>(lp)); return 0;
         case WM_APP_FILE_OP:        on_file_op(lp); return 0;
         case WM_APP_DUPES:          dupes_on_news(lp); return 0;
+        case WM_APP_SPACE:          drives_on_news(lp); return 0;
+        case WM_APP_BIN: {
+            // Told through shared memory, which has to be given back
+            LONG event;
+            HANDLE lock = SHChangeNotification_Lock(reinterpret_cast<HANDLE>(wp), static_cast<DWORD>(lp), nullptr, &event);
+            if (lock) SHChangeNotification_Unlock(lock);
+            drives_on_bin_changed();
+            return 0;
+        }
         case WM_APP_DETAILS:        pane_on_details(lp); return 0;
         case WM_APP_INDEX_CHECKED:  index_on_checked(lp); return 0;
         case WM_APP_DRIVE_UPDATE:   index_on_update(lp); return 0;
@@ -969,6 +999,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_DESTROY:
+            drivebar_end();
             drops_end();
             app.menu.end();
             end_expecting();

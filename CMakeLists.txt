@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(file_db VERSION 0.8.0 LANGUAGES C CXX ASM)
+project(file_db VERSION 0.9.0 LANGUAGES C CXX ASM)
 
 option(FDB_STATIC_PCRE2 "Prefer static linking for libpcre2-8" ON)
 
@@ -117,6 +117,7 @@ if(WIN32)
         src/app/opening.cpp
         src/app/overlay.cpp
         src/app/paths.cpp
+        src/app/space.cpp
         src/app/text.cpp
         src/app/watch.cpp
     )
@@ -131,6 +132,7 @@ if(WIN32)
         src/app/panes.cpp
         src/app/commands.cpp
         src/app/dragdrop.cpp
+        src/app/drivebar.cpp
         src/app/dupeview.cpp
         src/app/bars.cpp
         src/app/shellmenu.cpp
