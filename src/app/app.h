@@ -344,6 +344,9 @@ void app_remember_undo(const std::vector<Change> &changes);
 void drag_selection(Pane &p);
 void on_clipboard_changed();
 bool command_enabled(int id);
+struct SuggestTarget { bool usable; std::wstring text; };
+SuggestTarget suggest_target(const Pane &p);   // what the assistant would work on, in words
+std::vector<std::wstring> suggest_paths(const Pane &p);
 
 // dupeview.cpp. Those that take a pane expect a tab for duplicates on screen, except dupes_start.
 void dupes_start(Pane &p, const std::wstring *folder);        // null: among what the pane shows, or again
@@ -364,13 +367,15 @@ void dupes_on_timer();
 
 // suggestview.cpp
 struct ModelFiles;
-void suggest_start(Pane &p, bool sort, const std::vector<std::wstring> &paths);
+void suggest_open();
+void suggest_start(bool sort);                 // the same, and asks right away
+bool suggest_on_op(OpKind kind, bool ok, const std::wstring &text);      // true: do not select what was changed
+void suggest_on_selection();
 void suggest_on_news(LPARAM lp);
 bool suggest_message(MSG &m);                  // true if it was for that window, and is dealt with
 void suggest_restyle();                        // after a change of theme or font
 ModelFiles model_files();
-bool model_is_on();
-void model_switch();                           // asks first
+bool model_is_on();                            // it has been used
 void model_on_timer();
 
 // dragdrop.cpp

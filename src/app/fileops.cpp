@@ -74,7 +74,8 @@ private:
         from_ = path_of(item);
         std::wstring to = join_path(path_of(folder), name && *name ? std::wstring(name) : leaf_name(from_));
         DWORD a = GetFileAttributesW(long_path(to).c_str());
-        existed_ = a != INVALID_FILE_ATTRIBUTES ? to : std::wstring();
+        // "A.txt" is there, too, when it is "a.txt" that becomes it.
+        existed_ = a != INVALID_FILE_ATTRIBUTES && !same_text(to, from_) ? to : std::wstring();
         merged_ = a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
         return S_OK;
     }

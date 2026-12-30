@@ -266,7 +266,7 @@ Suggestion check_new_name(const TaskFile &file, const std::wstring &answer, cons
     if (!added.empty()) s.note = L"Adds " + listed(added);
     if (!lost.empty()) s.note += (s.note.empty() ? L"Leaves out " : L", leaves out ") + listed(lost);
     // Other files may refer to it by name, and then would not find it.
-    if (file.kind == L"source code") s.note += (s.note.empty() ? L"" : L"; ") + std::wstring(L"Source code: other files may need the old name");
+    if (file.kind == L"source code") s.note += (s.note.empty() ? L"" : L"; ") + std::wstring(L"Other files may use the old name");
     // What the user did not ask for, the model made up. That takes a person to decide.
     s.tick = s.note.empty();
     return s;

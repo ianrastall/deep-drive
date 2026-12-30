@@ -27,7 +27,7 @@ A file manager with two folder panes, built on the search engine below.
 - **Undo** (`Ctrl+Z`) covers copy, move, drag and drop, rename, new folder and Recycle Bin deletes, until the program closes. Replaced files, permanent deletes and an emptied Recycle Bin cannot be undone.
 - Closing the window while files are being copied hides it; the program ends when the copy has finished.
 - **Find duplicates** (`Ctrl+D`) in the folder on screen, among search results, or on all indexed drives. See [Duplicates](#duplicates).
-- **Suggest names, and sort files into folders**, with a language model that runs on your own computer. Off until you turn it on. See [Suggestions](#suggestions-from-a-language-model).
+- **An assistant** that suggests better names for files, or sorts them into folders, with a language model that runs on your own computer. See [The assistant](#suggestions-from-a-language-model).
 - **The index stays current.** While Deep Drive runs, it follows each indexed drive: new, changed, moved and deleted files show up in searches, in results already on screen and in folder sizes, usually within two seconds. At the next start it catches up on what happened in between. See [The index](#the-index).
 - **Searches can be stopped** with `Esc` or by typing something else. The text stays, so you can change it.
 - **A damaged index is reported, not used.** The window reads each new index through once in the background. Folders keep working without one; index again to get search back. Damage to one drive's index leaves the others in use.
@@ -70,15 +70,15 @@ A file manager with two folder panes, built on the search engine below.
 
 ### Suggestions from a language model
 
-*File > Suggest Names* proposes tidier names for the selected files, such as `2026-03 Invoice Acme.pdf` for `invoice_acme_2026-03.pdf`. *File > Sort into Folders* proposes a folder for each, new or already there. Both list what they suggest, and nothing happens until you press the button below the list.
+Press *Assistant* in the toolbar, and then one of its two buttons, *Suggest Better Names* or *Sort into Folders*. It works on the files you have selected, or on all files in the folder if none are. Look over the list, untick what you do not want, and press the button below it. That is all; *Undo* takes everything back.
 
-- **You decide.** Untick what should stay, or press `F2` to change a suggestion; when sorting, that goes for all selected rows. Say what you want in the box at the top, for example *by year* or *all lower case*, and let it suggest again. `Ctrl+Z` undoes the whole batch, and also removes the folders made for it if they are empty.
+- **You decide.** If the list is not what you wanted, say so below it, for example *by year* or *all lower case*, and press *Try Again*. `F2` changes a single suggestion; when sorting, it does that for all selected rows. Undoing also removes the folders that were made, if they are empty.
 - **The model only fills in names.** It cannot do anything itself. Deep Drive checks every answer: it cannot lead out of the folder, change the kind of file, replace a file or delete one. A name that adds or leaves out a word or number is marked, and not ticked. The same goes for source code, since other files may refer to it by name. Files of Windows and of installed programs, and hidden ones, are left out.
 - **Nothing leaves the computer.** The model gets the names, kinds and dates of the files you selected, but not what is in them. It is told not to go online, and answers only to Deep Drive.
 - **It makes mistakes**, above all when a name says little about the file. It never looks inside.
-- Up to 300 files at a time. On a graphics card with 6 GB, 20 files take about 10 seconds; without one, several times as long. It takes about 3 GB of memory, starts when you first ask, and ends five minutes after the last answer.
+- Up to 300 files at a time. On a graphics card with 6 GB, 20 files take about 10 seconds; without one, several times as long. It takes about 3 GB of memory, starts when you first ask, and ends when you close the assistant, or after five minutes without a question.
 
-**To set it up**, put two things into one folder, for example `model` beside `file-db.exe`, and choose *Tools > Suggestions from a Language Model*:
+**To set it up**, put two things into one folder, for example `model` beside `file-db.exe`. If it is another folder, the assistant asks for it:
 
 1. [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) for Windows: everything in the zip file whose name ends in `bin-win-vulkan-x64.zip`. Deep Drive starts its `llama-server.exe` as a separate program, so a fault in it or in a graphics driver cannot take the window along.
 2. A model in the GGUF format. Deep Drive was tried out with Qwen3.5-4B (`Q4_K_M`, 3 GB) and does not use its thinking mode, which is too slow for this. The older Qwen3-4B made more mistakes.

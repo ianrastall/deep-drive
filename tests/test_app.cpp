@@ -1096,7 +1096,7 @@ static void test_arrange(const std::wstring &base) {
     CHECK(size_of(d + L"\\taken.txt") == 5 && size_of(d + L"\\taken (2).txt") == 1 && size_of(d + L"\\new.txt") == 2);
     CHECK(true_case(d + L"\\c.txt") == d + L"\\C.txt" && size_of(d + L"\\C.txt") == 3);
     OpResult u = undo(r);
-    CHECK(u.message.empty() && size_of(d + L"\\a.txt") == 1 && size_of(d + L"\\b.txt") == 2 && size_of(d + L"\\c.txt") == 3);
+    CHECK(u.message.empty() && u.replaced == 0 && size_of(d + L"\\a.txt") == 1 && size_of(d + L"\\b.txt") == 2 && size_of(d + L"\\c.txt") == 3);
     CHECK(true_case(d + L"\\c.txt") == d + L"\\c.txt" && !exists(d + L"\\taken (2).txt"));
     r = arrange({move(L"\\a.txt", L"\\same.txt"), move(L"\\b.txt", L"\\same.txt")});        // the same new name twice
     CHECK(r.changes.size() == 2 && size_of(d + L"\\same.txt") + size_of(d + L"\\same (2).txt") == 3);

@@ -5,6 +5,7 @@
 #include "winkey.h"
 #include "gui_theme.h"
 #include "paths.h"
+#include "suggest.h"
 #include "text.h"
 
 #include <algorithm>
@@ -47,6 +48,36 @@ static std::vector<std::wstring> selected_paths(const Pane &p) {
         bool inside = false;
         for (std::wstring up = parent_path(path); !all.empty() && !up.empty() && !inside; up = parent_path(up)) inside = all.count(up) > 0;
         if (!inside) out.push_back(std::move(path));
+    }
+    return out;
+}
+
+// ---- What the assistant works on: the selected files, or else all in the folder
+
+SuggestTarget suggest_target(const Pane &p) {
+    if (p.dupe || !p.rows || p.rows->kind == Listing::DRIVES) return {false, L"Open a folder, or select files in the main window."};
+    const size_t selected = ListView_GetSelectedCount(p.list);
+    if (selected == 0 && !is_folder_view(p)) return {false, L"Select some of these files in the main window."};
+    const size_t all = selected ? selected : p.rows->count();
+    size_t files = 0;
+    std::wstring scratch;
+    if (selected > 5000) files = selected;
+    else if (selected) for (uint32_t i : pane_selection(p, 5000)) files += !p.rows->row(i, scratch).folder;
+    else for (size_t i = 0; i < all; ++i) files += !p.rows->row(static_cast<uint32_t>(i), scratch).folder;
+    const std::wstring where = is_folder_view(p) ? L" in " + (parent_path(p.path).empty() ? p.path : leaf_name(p.path)) : std::wstring();
+    if (files == 0) return {false, selected ? L"Only folders are selected. Select files in the main window." : L"There are no files" + where};
+    const std::wstring n = with_commas(files) + (selected ? L" selected" : L"") + (files == 1 ? L" file" : L" files");
+    if (files > k_task_files_max) return {false, n + L" are too many. Select up to " + with_commas(k_task_files_max) + L" in the main window."};
+    return {true, (selected ? L"" : files == 1 ? L"The only " : L"All ") + (selected || files > 1 ? n : L"file") + where};
+}
+
+std::vector<std::wstring> suggest_paths(const Pane &p) {
+    std::vector<std::wstring> out;
+    std::wstring scratch;
+    if (ListView_GetSelectedCount(p.list) > 0) {
+        for (uint32_t i : pane_selection(p, 5000)) if (!p.rows->row(i, scratch).folder) out.push_back(p.rows->path(i));
+    } else if (is_folder_view(p)) {
+        for (size_t i = 0; i < p.rows->count(); ++i) if (!p.rows->row(static_cast<uint32_t>(i), scratch).folder) out.push_back(p.rows->path(static_cast<uint32_t>(i)));
     }
     return out;
 }
@@ -170,6 +201,7 @@ void on_file_op(LPARAM lp) {
     set_status(text);
 
     if (r->kind != OpKind::UNDO) app_remember_undo(r->changes);
+    const bool leave_selection = suggest_on_op(r->kind, r->message.empty() && !r->stopped, text);
     forget_recycled(app.undo, r->emptied);
     drives_refresh();
     dupes_on_changes(r->changes);
@@ -183,7 +215,7 @@ void on_file_op(LPARAM lp) {
         p.after.keys.clear();
         p.after.folder = p.path;
         p.after.edit = r->kind == OpKind::NEW_FOLDER && p.index() == r->pane;
-        if (r->kind != OpKind::RECYCLE && r->kind != OpKind::DELETE_FOREVER) {
+        if (r->kind != OpKind::RECYCLE && r->kind != OpKind::DELETE_FOREVER && !leave_selection) {
             for (const Change &c : r->changes) {
                 if (same_text(parent_path(c.to), p.path)) {
                     RowKey k;
@@ -289,8 +321,6 @@ HMENU make_menu_bar() {
     line(m);
     add(m, IDM_NEW_FOLDER, L"&New Folder\tCtrl+Shift+N");
     add(m, IDM_RENAME, L"Rena&me\tF2");
-    add(m, IDM_SUGGEST_NAMES, L"Su&ggest Names...");
-    add(m, IDM_SORT_FILES, L"Sort into &Folders...");
     add(m, IDM_DELETE, L"&Delete\tDel");
     add(m, IDM_DELETE_FOREVER, L"Delete &Permanently...\tShift+Del");
     add(m, IDM_EMPTY_BIN, L"Empt&y Recycle Bin...");
@@ -353,7 +383,7 @@ HMENU make_menu_bar() {
     add(m, IDM_INDEX_FOLDER, L"Index &Folder...");
     add(m, IDM_STOP_INDEX, L"S&top Indexing");
     line(m);
-    add(m, IDM_MODEL, L"Suggestions from a &Language Model...");
+    add(m, IDM_MODEL, L"&Assistant...");
     line(m);
     add(m, IDM_STAND_IN, L"&Use Deep Drive Instead of File Explorer...");
     add(m, IDM_WIN_E, L"Open Deep Drive with &Win+E...");
@@ -414,7 +444,6 @@ static bool command_ticked(int id) {
         case IDM_DARK: return theme_is_dark();
         case IDM_STAND_IN: return ExplorerSwitch(this_program()).is_on();
         case IDM_WIN_E: return win_e_is_on();
-        case IDM_MODEL: return model_is_on();
         default: return false;
     }
 }
@@ -522,8 +551,8 @@ void columns_menu(Pane &p, POINT screen) {
 
 static void add_suggestions(HMENU m) {
     if (!model_is_on() || !command_enabled(IDM_SUGGEST_NAMES)) return;
-    add(m, IDM_SUGGEST_NAMES, L"Suggest Names...");
-    add(m, IDM_SORT_FILES, L"Sort into Folders...");
+    add(m, IDM_SUGGEST_NAMES, L"Suggest Better Names");
+    add(m, IDM_SORT_FILES, L"Sort into Folders");
 }
 
 // Used when Windows' menu cannot be had.
@@ -875,9 +904,9 @@ void run_command(int id, bool from_toolbar) {
             break;
         }
         case IDM_RENAME: pane_rename(p); break;
-        case IDM_SUGGEST_NAMES: suggest_start(p, false, selected_paths(p)); break;
-        case IDM_SORT_FILES: suggest_start(p, true, selected_paths(p)); break;
-        case IDM_MODEL: model_switch(); break;
+        case IDM_SUGGEST_NAMES: suggest_start(false); break;
+        case IDM_SORT_FILES: suggest_start(true); break;
+        case IDM_MODEL: suggest_open(); break;
         case IDM_DELETE: remove(p, false); break;
         case IDM_DELETE_FOREVER: remove(p, true); break;
         case IDM_EMPTY_BIN: bin_empty(); break;

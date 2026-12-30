@@ -25,7 +25,9 @@ static const struct { int id; wchar_t glyph; const wchar_t *label, *tip; bool dr
     {IDM_PROPERTIES,   0xE946, nullptr,        L"Properties (Alt+Enter)", false},
     {0, 0, nullptr, nullptr, false},
     {IDM_VIEW_ICONS,   0xE8B9, L"Extra Large", L"Extra large icons (Ctrl+Shift+1)", false},
-    {IDM_VIEW_DETAILS, 0xE8FD, L"Details",     L"Details (Ctrl+Shift+6)", false}
+    {IDM_VIEW_DETAILS, 0xE8FD, L"Details",     L"Details (Ctrl+Shift+6)", false},
+    {0, 0, nullptr, nullptr, false},
+    {IDM_MODEL,        0xE99A, L"Assistant",   L"Suggests names and folders for files", false}
 };
 static HFONT g_glyphs;
 static int   g_dpi;
@@ -146,6 +148,7 @@ void update_bars() {
     s.clear();
     if (!p.path.empty() && p.capacity != FDB_SIZE_UNKNOWN) s = size_text(p.free_bytes) + L" free of " + size_text(p.capacity);
     SendMessageW(app.status, SB_SETTEXTW, 2, reinterpret_cast<LPARAM>(s.c_str()));
+    suggest_on_selection();
 }
 
 static void draw_button(const NMTBCUSTOMDRAW *cd) {

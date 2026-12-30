@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(file_db VERSION 0.10.0 LANGUAGES C CXX ASM)
+project(file_db VERSION 0.10.1 LANGUAGES C CXX ASM)
 
 option(FDB_STATIC_PCRE2 "Prefer static linking for libpcre2-8" ON)
 
