@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(file_db VERSION 0.9.0 LANGUAGES C CXX ASM)
+project(file_db VERSION 0.10.0 LANGUAGES C CXX ASM)
 
 option(FDB_STATIC_PCRE2 "Prefer static linking for libpcre2-8" ON)
 
@@ -114,10 +114,13 @@ if(WIN32)
         src/app/index.cpp
         src/app/jobs.cpp
         src/app/journal.cpp
+        src/app/json.cpp
+        src/app/model.cpp
         src/app/opening.cpp
         src/app/overlay.cpp
         src/app/paths.cpp
         src/app/space.cpp
+        src/app/suggest.cpp
         src/app/text.cpp
         src/app/watch.cpp
     )
@@ -125,7 +128,7 @@ if(WIN32)
     # Talks to the engine of Dupes, which is C++23 and throws
     set_source_files_properties(src/app/duplicates.cpp PROPERTIES COMPILE_OPTIONS "-std=c++23;-fexceptions;-frtti")
     target_include_directories(app_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(app_core PUBLIC fdb_core dupe_engine shlwapi mpr shell32 ole32 propsys uuid user32)
+    target_link_libraries(app_core PUBLIC fdb_core dupe_engine shlwapi mpr shell32 ole32 propsys uuid user32 ws2_32)
 
     add_executable(file-db WIN32
         src/app/window.cpp
@@ -137,6 +140,7 @@ if(WIN32)
         src/app/bars.cpp
         src/app/shellmenu.cpp
         src/app/showfile.cpp
+        src/app/suggestview.cpp
         src/app/tabs.cpp
         src/app/thumbs.cpp
         src/app/tree.cpp

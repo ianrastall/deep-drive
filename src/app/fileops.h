@@ -3,12 +3,14 @@
 #pragma once
 #include "base.h"
 
-enum class OpKind { COPY, MOVE, RECYCLE, DELETE_FOREVER, RENAME, NEW_FOLDER, UNDO, EMPTY_BIN };
+enum class OpKind { COPY, MOVE, RECYCLE, DELETE_FOREVER, RENAME, NEW_FOLDER, UNDO, EMPTY_BIN, ARRANGE };
 
 // One thing that happened to one item, so that it can be undone.
 struct Change {
     enum Type { MOVED, CREATED, RECYCLED } type;
     std::wstring from, to;                     // CREATED has no `from`
+    // A folder made to put files into: undoing removes it only once it is empty.
+    bool holder = false;
 };
 
 struct FileOp {
@@ -18,6 +20,9 @@ struct FileOp {
     std::wstring folder;                       // where to
     std::wstring name;                         // RENAME, NEW_FOLDER
     std::vector<Change> undo;                  // UNDO
+    // ARRANGE: files that each get a new name, or go into a folder that is made if need be.
+    // Never replaces anything: a taken name gets a number, as in "name (2)".
+    std::vector<Change> moves;
     int pane = 0;
     uint64_t id = 0;
 };
@@ -43,6 +48,10 @@ OpResult do_file_op(HWND owner, const FileOp &op, bool quiet);
 
 // Once the Recycle Bins of these drives are empty, their files cannot come back.
 void forget_recycled(std::vector<std::vector<Change>> &undo, const std::vector<std::wstring> &emptied);
+
+// How many files or folders of the user's an operation is about.
+size_t item_count(const FileOp &op);
+size_t item_count(const std::vector<Change> &changes);
 
 // Keep only what an undo should touch: a new folder covers everything inside it.
 std::vector<Change> outermost(std::vector<Change> changes);

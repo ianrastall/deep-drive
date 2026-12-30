@@ -4,6 +4,7 @@
 #include "text.h"
 
 #include <algorithm>
+#include <unordered_set>
 #include <objbase.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -134,6 +135,18 @@ static HRESULT empty_bin([[maybe_unused]] HWND owner, const std::wstring &root) 
     return FAILED(hr) && SUCCEEDED(SHQueryRecycleBinW(root.c_str(), &left)) && left.i64NumItems == 0 ? S_OK : hr;
 }
 
+size_t item_count(const std::vector<Change> &changes) {
+    return static_cast<size_t>(std::count_if(changes.begin(), changes.end(), [](const Change &c) { return !c.holder; }));
+}
+size_t item_count(const FileOp &op) {
+    switch (op.kind) {
+        case OpKind::UNDO: return item_count(op.undo);
+        case OpKind::ARRANGE: return op.moves.size();
+        case OpKind::NEW_FOLDER: return 1;
+        default: return op.sources.size();
+    }
+}
+
 static HRESULT item_for(const std::wstring &path, ComPtr<IShellItem> &out) {
     return SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(out.ReleaseAndGetAddressOf()));
 }
@@ -150,12 +163,25 @@ static HRESULT queue(IFileOperation *op, const FileOp &rq) {
             return op->RenameItem(item.Get(), rq.name.c_str(), nullptr);
         case OpKind::UNDO:
             for (auto c = rq.undo.rbegin(); c != rq.undo.rend(); ++c) {
+                if (c->holder) continue;       // afterwards
                 if (FAILED(hr = item_for(c->to, item))) return hr;
                 if (c->type == Change::CREATED) {
                     hr = op->DeleteItem(item.Get(), nullptr);
                 } else {
                     if (FAILED(hr = item_for(parent_path(c->from), folder))) return hr;
                     hr = op->MoveItem(item.Get(), folder.Get(), leaf_name(c->from).c_str(), nullptr);
+                }
+                if (FAILED(hr)) return hr;
+            }
+            return S_OK;
+        case OpKind::ARRANGE:
+            for (const Change &c : rq.moves) {
+                if (FAILED(hr = item_for(c.from, item))) return hr;
+                if (same_text(parent_path(c.from), parent_path(c.to))) {
+                    hr = op->RenameItem(item.Get(), leaf_name(c.to).c_str(), nullptr);
+                } else {
+                    if (FAILED(hr = item_for(parent_path(c.to), folder))) return hr;
+                    hr = op->MoveItem(item.Get(), folder.Get(), leaf_name(c.to).c_str(), nullptr);
                 }
                 if (FAILED(hr)) return hr;
             }
@@ -173,12 +199,57 @@ static HRESULT queue(IFileOperation *op, const FileOp &rq) {
     }
 }
 
-OpResult do_file_op(HWND owner, const FileOp &rq, bool quiet) {
+// Gives each move a name that is free, and that no other one in the list gets.
+static std::vector<Change> with_free_names(std::vector<Change> moves) {
+    std::unordered_set<std::wstring> given;
+    for (Change &m : moves) {
+        const std::wstring folder = parent_path(m.to), name = leaf_name(m.to);
+        const size_t dot = name.rfind(L'.'), stem = dot == std::wstring::npos || dot == 0 ? name.size() : dot;
+        for (int n = 2;; ++n) {
+            std::wstring key = m.to;
+            CharLowerBuffW(key.data(), static_cast<DWORD>(key.size()));
+            const bool taken = !same_text(m.from, m.to) && GetFileAttributesW(long_path(m.to).c_str()) != INVALID_FILE_ATTRIBUTES;
+            if (!taken && given.insert(std::move(key)).second) break;
+            m.to = join_path(folder, name.substr(0, stem) + L" (" + std::to_wstring(n) + L")" + name.substr(stem));
+        }
+    }
+    return moves;
+}
+
+// Makes the folders that are missing. If something is not as expected, nothing is left behind.
+static std::wstring make_holders(const std::vector<Change> &moves, std::vector<Change> &made) {
+    std::wstring problem;
+    for (const Change &m : moves) {
+        if (GetFileAttributesW(long_path(m.from).c_str()) == INVALID_FILE_ATTRIBUTES) {
+            problem = L"\u201C" + leaf_name(m.from) + L"\u201D is no longer there. Nothing was changed.";
+            break;
+        }
+        const std::wstring folder = parent_path(m.to);
+        const DWORD a = GetFileAttributesW(long_path(folder).c_str());
+        if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (a != INVALID_FILE_ATTRIBUTES || !CreateDirectoryW(long_path(folder).c_str(), nullptr)) {
+            problem = L"The folder \u201C" + leaf_name(folder) + L"\u201D could not be made" +
+                      (a != INVALID_FILE_ATTRIBUTES ? L", because a file has that name." : L".") + L" Nothing was changed.";
+            break;
+        }
+        made.push_back({Change::CREATED, L"", folder, true});
+    }
+    return problem;
+}
+
+// Those that are still empty go again; the others stay in the list.
+static void remove_empty(std::vector<Change> &holders) {
+    std::erase_if(holders, [](const Change &c) { return RemoveDirectoryW(long_path(c.to).c_str()) != 0; });
+}
+
+OpResult do_file_op(HWND owner, const FileOp &asked, bool quiet) {
+    FileOp rq = asked;
+    rq.moves = with_free_names(std::move(rq.moves));
     OpResult r;
     r.kind = rq.kind;
     r.pane = rq.pane;
     r.id = rq.id;
-    r.asked = rq.kind == OpKind::UNDO ? rq.undo.size() : rq.kind == OpKind::NEW_FOLDER ? 1 : rq.sources.size();
+    r.asked = item_count(rq);
 
     ComPtr<IFileOperation> op;
     Recorder rec(r);
@@ -189,7 +260,7 @@ OpResult do_file_op(HWND owner, const FileOp &rq, bool quiet) {
     if (rq.kind == OpKind::DELETE_FOREVER) flags &= ~static_cast<DWORD>(FOF_ALLOWUNDO);
     // Copying into the same folder makes "name - Copy", as in Explorer.
     if (rq.kind == OpKind::COPY && !rq.sources.empty() && same_text(parent_path(rq.sources[0]), rq.folder)) flags |= FOF_RENAMEONCOLLISION;
-    if (rq.kind == OpKind::NEW_FOLDER) flags |= FOF_RENAMEONCOLLISION;
+    if (rq.kind == OpKind::NEW_FOLDER || rq.kind == OpKind::ARRANGE) flags |= FOF_RENAMEONCOLLISION;
     if (quiet) flags |= FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
 
     if (r.asked == 0) return r;
@@ -202,6 +273,11 @@ OpResult do_file_op(HWND owner, const FileOp &rq, bool quiet) {
         if (!r.message.empty()) r.message += L" could not be emptied completely. A file in it may be in use.";
         r.items = rq.items;
         r.bytes = rq.bytes;
+        return r;
+    }
+    std::vector<Change> holders;
+    if (rq.kind == OpKind::ARRANGE && !(r.message = make_holders(rq.moves, holders)).empty()) {
+        remove_empty(holders);
         return r;
     }
     HRESULT hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(op.GetAddressOf()));
@@ -225,7 +301,16 @@ OpResult do_file_op(HWND owner, const FileOp &rq, bool quiet) {
             }
         }
     }
-    r.changes = outermost(std::move(r.changes));
+    if (rq.kind == OpKind::ARRANGE) {
+        // In this order, so that undoing takes the files out before it looks at the folders
+        remove_empty(holders);
+        if (!r.changes.empty()) r.changes.insert(r.changes.begin(), holders.begin(), holders.end());
+    } else {
+        r.changes = outermost(std::move(r.changes));
+    }
+    if (rq.kind == OpKind::UNDO) {
+        for (auto c = rq.undo.rbegin(); c != rq.undo.rend(); ++c) if (c->holder) RemoveDirectoryW(long_path(c->to).c_str());
+    }
 
     const HRESULT user_cancelled = static_cast<HRESULT>(0x80270000);   // COPYENGINE_E_USER_CANCELLED
     r.stopped = aborted || hr == user_cancelled || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED);

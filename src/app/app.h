@@ -32,7 +32,7 @@ enum {
     IDT_SELECTION = 230,
     IDT_OUTDATED = 240,  // + pane
     IDT_MENU = 250,
-    IDT_WARM, IDT_OPEN, IDT_DUPES, IDT_SPACE, IDT_BIN
+    IDT_WARM, IDT_OPEN, IDT_DUPES, IDT_SPACE, IDT_BIN, IDT_MODEL
 };
 
 // Menu and toolbar commands
@@ -45,6 +45,7 @@ enum {
     IDM_ABOUT, IDM_ASCENDING, IDM_DESCENDING, IDM_STOP, IDM_OPEN_TAB, IDM_NEW_TAB, IDM_CLOSE_TAB, IDM_REOPEN_TAB,
     IDM_NEXT_TAB, IDM_LAST_TAB, IDM_NEW_WINDOW, IDM_STAND_IN, IDM_WIN_E,
     IDM_DUPES, IDM_DUPES_INSIDE, IDM_KEEP_NEWEST, IDM_KEEP_OLDEST, IDM_EMPTY_BIN, IDM_SHOW_DRIVES,
+    IDM_SUGGEST_NAMES, IDM_SORT_FILES, IDM_MODEL,
     IDM_PLACE = 1100,            // + place
     IDM_SORT = 1200,             // + column
     IDM_COLUMN = 1300,           // + column
@@ -72,6 +73,7 @@ enum {
     WM_APP_OPEN,             // OpenRequest
     WM_APP_DUPES,            // DupeNews
     WM_APP_SPACE,            // SpaceNews
+    WM_APP_SUGGEST,          // SuggestNews
     WM_APP_BIN               // from Windows: something in the Recycle Bin changed
 };
 
@@ -276,6 +278,7 @@ struct Filters {
 };
 Filters resolve_filters(const Query &q);
 void fill_filter_combos(HWND type, HWND size, HWND date);
+std::wstring kind_of(std::wstring_view file_name);     // "picture"; empty if in none of the groups
 const wchar_t *any_type_label();
 const wchar_t *any_size_label();
 const wchar_t *any_date_label();
@@ -358,6 +361,17 @@ void dupes_recycle(Pane &p);                   // what is selected
 void dupes_on_changes(const std::vector<Change> &changes);
 void dupes_on_news(LPARAM lp);
 void dupes_on_timer();
+
+// suggestview.cpp
+struct ModelFiles;
+void suggest_start(Pane &p, bool sort, const std::vector<std::wstring> &paths);
+void suggest_on_news(LPARAM lp);
+bool suggest_message(MSG &m);                  // true if it was for that window, and is dealt with
+void suggest_restyle();                        // after a change of theme or font
+ModelFiles model_files();
+bool model_is_on();
+void model_switch();                           // asks first
+void model_on_timer();
 
 // dragdrop.cpp
 void drops_init();

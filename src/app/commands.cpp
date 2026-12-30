@@ -69,10 +69,10 @@ static std::wstring items(size_t n) { return with_commas(n) + (n == 1 ? L" item"
 uint64_t start_op(FileOp op) {
     static uint64_t last_id = 0;
     const uint64_t id = op.id = ++last_id;
-    const size_t n = op.kind == OpKind::UNDO ? op.undo.size() : op.sources.size();
+    const size_t n = item_count(op);
     const wchar_t *doing = op.kind == OpKind::COPY ? L"Copying " : op.kind == OpKind::MOVE ? L"Moving "
         : op.kind == OpKind::RECYCLE || op.kind == OpKind::DELETE_FOREVER ? L"Deleting "
-        : op.kind == OpKind::RENAME ? L"Renaming " : op.kind == OpKind::UNDO ? L"Undoing " : nullptr;
+        : op.kind == OpKind::RENAME || op.kind == OpKind::ARRANGE ? L"Renaming or moving " : op.kind == OpKind::UNDO ? L"Undoing " : nullptr;
     set_status(op.kind == OpKind::EMPTY_BIN ? std::wstring(L"Emptying the Recycle Bin...") : doing ? doing + items(n) + L"..." : std::wstring(L"Making a new folder..."));
     app.running.insert(id);
     start_file_op(app.hwnd, app.hwnd, WM_APP_FILE_OP, std::move(op));
@@ -159,8 +159,8 @@ void on_file_op(LPARAM lp) {
     auto r = take_result<OpResult>(lp);
     app.running.erase(r->id);
     drop_on_op_done(r->id, !r->stopped && r->message.empty());
-    const size_t n = r->changes.size();
-    static const wchar_t *const done[] = {L"Copied ", L"Moved ", L"Moved to the Recycle Bin: ", L"Deleted ", L"Renamed ", L"Made ", L"Undid ", L""};
+    const size_t n = item_count(r->changes);
+    static const wchar_t *const done[] = {L"Copied ", L"Moved ", L"Moved to the Recycle Bin: ", L"Deleted ", L"Renamed ", L"Made ", L"Undid ", L"", L"Renamed or moved "};
     std::wstring text = done[static_cast<int>(r->kind)] + items(r->kind == OpKind::DELETE_FOREVER || r->kind == OpKind::UNDO ? r->asked : n);
     if (r->kind == OpKind::RECYCLE && n < r->asked && !r->stopped) text = L"Deleted " + items(r->asked);
     if (r->kind == OpKind::EMPTY_BIN) text = L"Emptied the Recycle Bin: " + items(r->items) + L", " + size_text(r->bytes) + L".";
@@ -289,6 +289,8 @@ HMENU make_menu_bar() {
     line(m);
     add(m, IDM_NEW_FOLDER, L"&New Folder\tCtrl+Shift+N");
     add(m, IDM_RENAME, L"Rena&me\tF2");
+    add(m, IDM_SUGGEST_NAMES, L"Su&ggest Names...");
+    add(m, IDM_SORT_FILES, L"Sort into &Folders...");
     add(m, IDM_DELETE, L"&Delete\tDel");
     add(m, IDM_DELETE_FOREVER, L"Delete &Permanently...\tShift+Del");
     add(m, IDM_EMPTY_BIN, L"Empt&y Recycle Bin...");
@@ -351,6 +353,8 @@ HMENU make_menu_bar() {
     add(m, IDM_INDEX_FOLDER, L"Index &Folder...");
     add(m, IDM_STOP_INDEX, L"S&top Indexing");
     line(m);
+    add(m, IDM_MODEL, L"Suggestions from a &Language Model...");
+    line(m);
     add(m, IDM_STAND_IN, L"&Use Deep Drive Instead of File Explorer...");
     add(m, IDM_WIN_E, L"Open Deep Drive with &Win+E...");
 
@@ -373,6 +377,7 @@ bool command_enabled(int id) {
             return selected > 0 && p.rows;
         case IDM_PROPERTIES: return (selected > 0 && p.rows) || is_folder_view(p);
         case IDM_RENAME: return files && selected == 1;
+        case IDM_SUGGEST_NAMES: case IDM_SORT_FILES: return files && !p.dupe && g_tree_folder.empty();
         case IDM_DELETE: case IDM_DELETE_FOREVER: case IDM_CUT: case IDM_COPY: case IDM_COPY_TO: case IDM_MOVE_TO: return files;
         case IDM_PASTE: return is_folder_view(p) && IsClipboardFormatAvailable(CF_HDROP);
         case IDM_NEW_FOLDER: return is_folder_view(p);
@@ -409,6 +414,7 @@ static bool command_ticked(int id) {
         case IDM_DARK: return theme_is_dark();
         case IDM_STAND_IN: return ExplorerSwitch(this_program()).is_on();
         case IDM_WIN_E: return win_e_is_on();
+        case IDM_MODEL: return model_is_on();
         default: return false;
     }
 }
@@ -514,6 +520,12 @@ void columns_menu(Pane &p, POINT screen) {
     popup(m, screen);
 }
 
+static void add_suggestions(HMENU m) {
+    if (!model_is_on() || !command_enabled(IDM_SUGGEST_NAMES)) return;
+    add(m, IDM_SUGGEST_NAMES, L"Suggest Names...");
+    add(m, IDM_SORT_FILES, L"Sort into Folders...");
+}
+
 // Used when Windows' menu cannot be had.
 static void plain_menu(Pane &p, POINT screen) {
     HMENU m = CreatePopupMenu();
@@ -533,6 +545,7 @@ static void plain_menu(Pane &p, POINT screen) {
         }
         line(m);
         if (g_tree_folder.empty()) add(m, IDM_RENAME, L"Rename\tF2");
+        add_suggestions(m);
         add(m, IDM_DELETE, L"Delete\tDel");
         line(m);
         SetMenuDefaultItem(m, IDM_OPEN, FALSE);
@@ -594,6 +607,7 @@ static void ask_for_menu(Pane &p, POINT screen, bool extended, const std::wstrin
             if (!folders && p.searching) add(a.after_open, IDM_OPEN_TAB, L"Show in Its Folder\tCtrl+Enter");
             add(a.after_open, IDM_OPEN_OTHER, folders ? L"Open in Other Pane" : L"Show in Other Pane");
         }
+        if (!folders && tree_folder.empty()) add_suggestions(a.after_copy);
         add(a.after_copy, IDM_COPY_PATH, L"Copy Full Path\tCtrl+Shift+C");
         if (has_files_selected(p)) {
             fill_destinations(sub(a.after_copy, L"Copy To"), false);
@@ -861,6 +875,9 @@ void run_command(int id, bool from_toolbar) {
             break;
         }
         case IDM_RENAME: pane_rename(p); break;
+        case IDM_SUGGEST_NAMES: suggest_start(p, false, selected_paths(p)); break;
+        case IDM_SORT_FILES: suggest_start(p, true, selected_paths(p)); break;
+        case IDM_MODEL: model_switch(); break;
         case IDM_DELETE: remove(p, false); break;
         case IDM_DELETE_FOREVER: remove(p, true); break;
         case IDM_EMPTY_BIN: bin_empty(); break;

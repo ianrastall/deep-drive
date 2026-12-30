@@ -11,3 +11,7 @@
 
 # Copies of earlier versions
 /backup-*/
+
+# The language model and the program that runs it (see README), and what that last said
+/model/
+/model.log

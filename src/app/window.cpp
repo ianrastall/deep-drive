@@ -395,6 +395,7 @@ static void make_fonts() {
         SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(h == app.btn_index_drive ? app.font_bold : app.font_ui), TRUE);
         return TRUE;
     }, 0);
+    suggest_restyle();
     if (old_ui) DeleteObject(old_ui);
     if (old_bold) DeleteObject(old_bold);
 }
@@ -410,6 +411,7 @@ static void apply_theme() {
     theme_apply_top_level(app.hwnd);
     EnumChildWindows(app.hwnd, [](HWND h, LPARAM) -> BOOL { theme_apply_control(h); return TRUE; }, 0);
     deselect_combo_text();
+    suggest_restyle();
     RedrawWindow(app.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 
@@ -912,6 +914,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else if (wp == IDT_MENU) menu_on_timer();
             else if (wp == IDT_OPEN) open_when_free();
             else if (wp == IDT_DUPES) dupes_on_timer();
+            else if (wp == IDT_MODEL) model_on_timer();
             else if (wp == IDT_SPACE) drives_on_timer();
             else if (wp == IDT_BIN) { KillTimer(hwnd, IDT_BIN); drives_refresh(); }
             else if (wp == IDT_WARM) { KillTimer(hwnd, IDT_WARM); app.menu.warm(); run_in_background(win_e_check); }
@@ -970,6 +973,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_APP_STATUS:         set_status(*take_result<std::wstring>(lp)); return 0;
         case WM_APP_FILE_OP:        on_file_op(lp); return 0;
         case WM_APP_DUPES:          dupes_on_news(lp); return 0;
+        case WM_APP_SUGGEST:        suggest_on_news(lp); return 0;
         case WM_APP_SPACE:          drives_on_news(lp); return 0;
         case WM_APP_BIN: {
             // Told through shared memory, which has to be given back
@@ -1164,6 +1168,7 @@ static bool on_middle_click(const MSG &m) {
 }
 
 void dispatch_message(MSG &m) {
+    if (suggest_message(m)) return;
     if (on_middle_click(m)) return;
     if (on_shortcut(m)) return;
     TranslateMessage(&m);
