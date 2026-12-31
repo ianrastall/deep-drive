@@ -1620,7 +1620,7 @@ static fdb_status_t try_direct_ntfs_mft_scan(
             mft_raw_node_t *nd;
 
             rec = (const USN_RECORD *)(mft_buf + offset);
-            if (rec->RecordLength == 0u || offset + rec->RecordLength > bytes_ret) {
+            if (rec->RecordLength < (DWORD)sizeof(USN_RECORD) || rec->RecordLength > bytes_ret - offset) {
                 break;
             }
             offset += rec->RecordLength;
@@ -1643,7 +1643,7 @@ static fdb_status_t try_direct_ntfs_mft_scan(
 
             wname = (const WCHAR *)((const fdb_u8 *)rec + rec->FileNameOffset);
             wchars = (int)(rec->FileNameLength / sizeof(WCHAR));
-            if (wchars <= 0) continue;
+            if (wchars <= 0 || (size_t)rec->FileNameOffset + rec->FileNameLength > rec->RecordLength) continue;
 
             ulen = WideCharToMultiByte(
                 CP_UTF8, 0, wname, wchars, utf8_name, (int)sizeof(utf8_name) - 1, NULL, NULL);
@@ -1658,6 +1658,7 @@ static fdb_status_t try_direct_ntfs_mft_scan(
             is_reparse = ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) ? FDB_TRUE : FDB_FALSE;
             traverse   = (is_dir && (!is_reparse || (opts && opts->follow_symlinks))) ? FDB_TRUE : FDB_FALSE;
 
+            if (node_count >= FDB_MAX_ENTRIES) { oom = FDB_TRUE; break; }
             if (node_count == node_cap) {
                 fdb_u32 ncap;
                 mft_raw_node_t *nn;
@@ -1668,6 +1669,7 @@ static fdb_status_t try_direct_ntfs_mft_scan(
                 node_cap = ncap;
             }
             name_len = (size_t)ulen;
+            if (slab_len + name_len + 1u > (size_t)FDB_U32_MAX) { oom = FDB_TRUE; break; }   /* name_off has 32 bits */
             if (slab_len + name_len + 1u > slab_cap) {
                 size_t ncap;
                 char *ns;

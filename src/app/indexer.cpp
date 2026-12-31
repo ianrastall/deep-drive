@@ -125,7 +125,11 @@ bool Indexer::run_elevated(const std::vector<size_t> &jobs) {
     std::wstring exe(32768, L'\0');
     exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
     GetTempPathW(MAX_PATH + 1, temp);
-    const std::wstring base = std::wstring(temp) + L"fdb_prog_" + std::to_wstring(GetCurrentProcessId());
+    // A name that nobody can guess, and so prepare
+    GUID made_up = {};
+    wchar_t name[40] = L"";
+    if (FAILED(CoCreateGuid(&made_up)) || !StringFromGUID2(made_up, name, 40)) return false;
+    const std::wstring base = std::wstring(temp) + L"fdb_prog_" + name;
     const std::wstring progress_file = base + L".bin", cancel_file = base + L".cancel";
     DeleteFileW(progress_file.c_str());
     DeleteFileW(cancel_file.c_str());
@@ -179,9 +183,13 @@ static fdb_bool on_helper_progress(fdb_build_phase_t phase, fdb_u64 files, fdb_u
     auto *s = static_cast<HelperState *>(ctx);
     if (helper_cancelled(*s)) return FDB_FALSE;
     ProgressPacket p = {k_packet_magic, static_cast<int32_t>(phase), files, folders, queued, s->job, s->failed};
-    Handle h(CreateFileW(s->progress, GENERIC_WRITE, k_share_all, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr));
+    // This runs as administrator: it writes only to a file of its own, never through a link to another one.
+    Handle h(CreateFileW(s->progress, GENERIC_WRITE | FILE_READ_ATTRIBUTES, k_share_all, nullptr, OPEN_ALWAYS,
+                         FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    BY_HANDLE_FILE_INFORMATION is = {};
+    const bool own = h && GetFileInformationByHandle(h.get(), &is) && is.nNumberOfLinks == 1 && !(is.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
     DWORD wrote;
-    if (h) WriteFile(h.get(), &p, sizeof(p), &wrote, nullptr);
+    if (own) WriteFile(h.get(), &p, sizeof(p), &wrote, nullptr);
     return FDB_TRUE;
 }
 

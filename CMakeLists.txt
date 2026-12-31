@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(file_db VERSION 0.11.0 LANGUAGES C CXX ASM)
+project(file_db VERSION 0.11.1 LANGUAGES C CXX ASM)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -28,6 +28,18 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     if(FDB_HAS_LLD)
         add_link_options(-fuse-ld=lld)
     endif()
+endif()
+
+# Every program and test is built with what Windows and the compiler offer against memory faults being misused.
+if(MSVC)
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/sdl;/guard:cf>")
+    add_link_options(/guard:cf /CETCOMPAT)
+elseif(WIN32 AND FDB_HAS_LLD)
+    # No control flow guard: the runtime of this toolchain does not carry it.
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-fstack-protector-strong>")
+    add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:-U_FORTIFY_SOURCE;-D_FORTIFY_SOURCE=2>")
+    # Its own DLLs, all of them parts of Windows, come from the system folder only.
+    add_link_options(-Wl,--dynamicbase,--high-entropy-va,--nxcompat -Wl,-Xlink=-dependentloadflag:0x800)
 endif()
 
 # Locate PCRE2 (8-bit code units, with native x86-64 JIT support)

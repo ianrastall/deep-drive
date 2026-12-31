@@ -109,6 +109,7 @@ bool HelperProcess::read_line(std::wstring &line) {
         DWORD n = 0;
         if (!ReadFile(from.get(), buf, sizeof(buf), &n, nullptr) || n == 0) return false;
         got_.append(buf, n / sizeof(wchar_t));
+        if (got_.size() > (32u << 20)) return false;       // no answer is that long
     }
     line = got_.substr(0, end);
     got_.erase(0, end + 1);
